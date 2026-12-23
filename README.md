@@ -55,9 +55,10 @@ Site Crawl має **Повноту обходу**: окремий реєстр �
 
 - Планувальник працює у режимі `serve` і перевіряє розклад кожні 15 секунд. Контейнер або процес Auditor має залишатися запущеним; вкладку браузера можна закрити. CLI `run` не запускає планувальник.
 - Пауза зупиняє майбутні автоматичні запуски. Поточний аудит можна скасувати зі звичайного звіту. Є редагування назви/інтервалу/наступного часу, запуск зараз та історія останніх 50 запусків кожного розкладу. Цілі й режим JavaScript визначаються при створенні; для іншого набору створіть окремий розклад і призупиніть попередній.
+- Після перезавантаження ПК контейнер, запущений через `start-auditor.cmd`, стартує разом із Docker Desktop. Увімкніть автозапуск Docker Desktop, якщо розклади мають працювати без ручного входу.
 - Після простою виконується один актуальний запуск, а пропущені інтервали пропускаються. Якщо інший аудит ще працює, плановий запуск очікує вільного Auditor. Розклад, snapshot цілей, зв'язок запуску та наступний час фіксуються однією транзакцією. Блокування PostgreSQL захищає один розклад від одночасного запуску різними інстансами.
 - Перший завершений аудит стає початковою точкою. Наступні завершені аудити порівнюються з попереднім завершеним аудитом того самого розкладу. Перервані, скасовані та системно невдалі запуски створюють окреме сповіщення й не стають джерелом порівняння. Планові запуски не відновлюються через resume: наступний запуск створює новий snapshot, історія попереднього залишається незмінною. Ручні аудити зберігають звичайну підтримку resume.
-- Критичні сповіщення: новий/змінений HTTP 4xx/5xx, нова заборона індексації Google, нове блокування `robots.txt`, невдалий запит і незавершений запуск. Попередження: зміна canonical/редиректу, зникнення title/description/H1 та скорочення повністю прочитаного тексту понад 50% за початкових ≥100 слів. Вони показують спостережені зміни, а не доводять втрату позицій чи небажаність редакторської правки. Повтор тієї самої проблеми без зміни не створює нового сповіщення.
+- Критичні сповіщення: новий/змінений HTTP 4xx/5xx, нова заборона індексації Google, нове блокування `robots.txt`, невдалий запит і незавершений запуск. Попередження: сторінку не перевірено через HTTP 429, зміна canonical/редиректу, зникнення title/description/H1 та скорочення повністю прочитаного тексту понад 50% за початкових ≥100 слів. Вони показують спостережені зміни, а не доводять втрату позицій чи небажаність редакторської правки. Повтор тієї самої проблеми без зміни не створює нового сповіщення.
 - Порівнюється **HTML відповіді**, не rendered DOM. HTML-метадані зіставляються лише між успішно розібраними HTTP 200 сторінками. Відсутність сторінки у наступному обході не оголошується її видаленням: discovery може бути неповним. Canonical після маскування query-параметрів і обрізані дані мають обмеження точності.
 - Сповіщення доступні у браузерному центрі моніторингу: критичність, «було → стало», посилання на обидва аудити, непрочитані повідомлення й пагінація. Можна позначити поточну сторінку повідомлень прочитаною. Зовнішні канали Telegram/email не налаштовані.
 
@@ -245,7 +246,7 @@ API використовує той самий захист сесії та Orig
 2. Натисніть **Запустити аудит**. Прогрес оновлюється приблизно раз на секунду.
 3. Перегляньте розподіли HTTP, SEO-сигналів, помилок, часу та кількості слів.
 4. Відкрийте **Сторінки**: пошук URL, фільтри, вибір колонок і повні деталі кожного результату.
-5. Завантажте повний **HTML** або **CSV**. Експорт не залежить від активного фільтра.
+5. Завантажте **Список проблем** (HTML або CSV): проблеми за пріоритетом, конкретні URL, докази та рекомендації. Повний **HTML** або **CSV** з усіма метриками доступний поруч. Експорт не залежить від активного фільтра.
 
 `stop-auditor.cmd` зупиняє стек без видалення volumes. Повторний `start-auditor.cmd` зберігає історію. Для іншого web-порту задайте `WEB_PORT` у `.env`; якщо локальний PostgreSQL уже займає порт, змініть `DB_PORT`. Дані іншого Compose project автоматично не переносяться.
 
@@ -261,8 +262,9 @@ API використовує той самий захист сесії та Orig
 - `GET /api/audits`, `POST /api/audits`: історія та запуск `{ "urls": "https://example.com/\nhttps://example.com/about" }`.
 - `GET /api/audits/{id}`, `/progress`, `/analytics`, `/results`.
 - `GET /api/audits/{id}/graph`: пагінований граф Site Crawl, anchor texts, nofollow та результат перевірки destination.
-- `POST /api/audits/{id}/cancel`, `/resume`: JSON `{}`.
+- `POST /api/audits/{id}/cancel`, `/resume`, `/continue-redirect`: JSON `{}`. `continue-redirect` створює новий Site Crawl з адреси іншого сайту, на яку перенаправляє стартовий URL.
 - `GET /api/audits/{id}/export/html`, `/export/csv`: повний потоковий експорт завершеного run.
+- `GET /api/audits/{id}/export/issues-html`, `/export/issues-csv`: список проблем із пріоритетами, доказами та рекомендаціями. HTML показує до 200 URL на проблему, CSV — усі.
 
 API потребує bearer token або session cookie. Змінюючі запити додатково потребують same-origin `Origin`, `Content-Type: application/json` та `X-SEO-Auditor-Request: 1`. Немає permissive CORS, зовнішніх assets, CDN або frontend build chain.
 
@@ -315,7 +317,7 @@ API потребує bearer token або session cookie. Змінюючі зап
 
 Надішліть цей JSON у `POST /api/audits` з тими самими auth/CSRF headers, що й для списку URL. Режим `run` з `pages_to_scan` залишається незмінним.
 
-Обхід використовує початковий **origin** (scheme + нормалізований IDN hostname + port). Subdomains, інший scheme/port та cross-origin redirects не розширюють scope автоматично. Вони залишаються у графі як зовнішні посилання; за потреби запустіть окремий аудит правильного стартового URL. Query string зберігає семантику; fragments відкидаються, еквівалентні hostname/default ports нормалізуються. Різні signed URL не зливаються після redaction.
+Обхід використовує початковий **origin** (scheme + нормалізований IDN hostname + port). Виняток один: якщо стартовий URL перенаправляє між `http`/`https` або `www`/без `www` того самого host, обхід починається з кінцевої адреси, а звіт показує обидві. Інші subdomains, порти та cross-origin redirects не розширюють scope автоматично; для редиректу старту на інший сайт звіт пропонує кнопку **Продовжити з кінцевої адреси**. Вони залишаються у графі як зовнішні посилання; за потреби запустіть окремий аудит правильного стартового URL. Query string зберігає семантику; fragments відкидаються, еквівалентні hostname/default ports нормалізуються. Різні signed URL не зливаються після redaction.
 
 1. Завантаження robots policy через спільний fail-closed cache.
 2. Пошук `Sitemap:` у robots.txt та fallback `/sitemap.xml`; підтримка XML `urlset`, `sitemapindex` і gzip. Кожен sitemap перевіряється за robots.txt; кожен redirect повторно проходить scope/robots/SSRF validation.
@@ -359,7 +361,7 @@ API: `GET /api/audits/{id}/duplicates?after=<cluster_id>` — 25 груп із �
 - Базовий SSRF hardening: локальні та приватні IP-цілі заблоковані за замовчуванням.
 - Маскування всіх query values URL у логах, помилках і `safe_url`; `target_fingerprint` лишається псевдонімізованим lookup-полем, а унікальність результатів тримається на `UNIQUE(run_id, target_id)`.
 - Bounded storage для недовірених HTML metadata: oversized `title`, `H1`, canonical, Open Graph і robots values обрізаються до DB-safe меж із `*_truncated` та `*_original_length`.
-- Етичне сканування з per-host rate/concurrency control, cache підготовлених robots policies до 64 hosts і підтримкою `Retry-After`.
+- Етичне сканування з per-host rate/concurrency control, cache підготовлених robots policies до 64 hosts і підтримкою `Retry-After` та автоматичним сповільненням після HTTP 429/503.
 - RFC 9309 access handling: до п'яти redirect, fail-closed для network/5xx помилок і allow для unavailable 4xx.
 - Строга перевірка MIME type через `mime.ParseMediaType` і потокове декодування HTML charset перед tokenization.
 - Структуровані JSON-логи через `log/slog`.
@@ -434,6 +436,7 @@ Docker Compose
 ├── go.mod
 ├── go.sum
 ├── LICENSE
+├── audit_issues.go
 ├── audit_models.go
 ├── audit_results.go
 ├── audit_stream.go
@@ -445,8 +448,10 @@ Docker Compose
 ├── main.go
 ├── main_test.go
 ├── migrations.go
+├── page_prefetch.go
 ├── politeness.go
 ├── politeness_test.go
+├── request_budget.go
 ├── retry.go
 ├── retry_test.go
 ├── report.go
@@ -456,6 +461,7 @@ Docker Compose
 ├── reports/
 │   └── .gitkeep
 ├── robots_cache.go
+├── site_root.go
 ├── robots_compat.go
 ├── run-audit.cmd
 ├── run-audit.ps1
@@ -464,9 +470,11 @@ Docker Compose
 ├── worker.go
 ├── web_*.go
 ├── audit_manager.go
+├── egress_guard.go
 ├── explicit_targets.go
 ├── web/templates/ + web/static/
 ├── start-auditor.cmd + start-auditor.ps1
+├── docker-command.ps1
 ├── stop-auditor.cmd
 └── README.md
 ```
@@ -525,9 +533,9 @@ Docker Compose читає локальний `.env`; Windows launcher створ
 | `GOMEMLIMIT` | `192MiB` | Soft memory limit Go runtime; залишає запас відносно container limit `256m`. |
 | `LOG_LEVEL` | `INFO` | Мінімальний рівень JSON-логів: `DEBUG`, `INFO`, `WARN` або `ERROR`. |
 | `HTTP_ATTEMPT_TIMEOUT` | `5s` | Таймаут однієї HTTP-спроби. |
-| `HTTP_TOTAL_TIMEOUT` | `20s` | Загальний таймаут для всього URL-запиту разом із retry/backoff. |
+| `HTTP_TOTAL_TIMEOUT` | `20s` | Загальний активний час URL-запиту разом із retry/backoff. Очікування слота host, інтервалу та `Retry-After` не враховується. |
 | `ROBOTS_ATTEMPT_TIMEOUT` | `3s` | Таймаут однієї спроби отримати `robots.txt`. |
-| `ROBOTS_TOTAL_TIMEOUT` | `10s` | Загальний таймаут для перевірки `robots.txt` разом із retry/backoff. |
+| `ROBOTS_TOTAL_TIMEOUT` | `10s` | Загальний активний час перевірки `robots.txt` разом із retry/backoff, без очікування черги host. |
 | `DB_CONNECT_TIMEOUT` | `5s` | Таймаут підключення до PostgreSQL. |
 | `DB_MIGRATION_TIMEOUT` | `5m` | Таймаут application-level PostgreSQL migrations і очікування migration lock; для великих історичних БД може знадобитися більше часу. |
 | `DB_FETCH_TIMEOUT` | `5s` | Таймаут читання стабільного набору URL. |
@@ -545,10 +553,12 @@ Docker Compose читає локальний `.env`; Windows launcher створ
 | `URL_BATCH_SIZE` | `100` | Максимальна кількість URL, що читаються з PostgreSQL за один batch. |
 | `MAX_HTML_BODY_BYTES` | `8388608` | Максимальний розмір HTML body після HTTP-декомпресії, до charset decoding; абсолютна межа `8 MiB`. |
 | `MAX_HTML_TOKEN_BYTES` | `5242880` | Максимальний token buffer потокового HTML parser після charset decoding; абсолютна межа `8 MiB`. |
-| `RATE_LIMIT_INTERVAL` | `500ms` | Мінімальний інтервал між HTTP-спробами до одного host; має бути меншим за `HTTP_TOTAL_TIMEOUT` і `ROBOTS_TOTAL_TIMEOUT`. Очікування входить у total budget, але не в attempt timeout. |
-| `MAX_CONCURRENT_PER_HOST` | `1` | Максимальна кількість одночасних HTTP-запитів до одного host. |
+| `RATE_LIMIT_INTERVAL` | `500ms` | Мінімальний інтервал між HTTP-спробами до одного host, тобто не більше 2 запитів за секунду; має бути меншим за `HTTP_TOTAL_TIMEOUT` і `ROBOTS_TOTAL_TIMEOUT`. Після HTTP 429/503 інтервал автоматично зростає до `10s` і поступово повертається. |
+| `MAX_CONCURRENT_PER_HOST` | `2` | Максимальна кількість одночасних HTTP-запитів до одного host. Після HTTP 429 тимчасово зменшується до одного. Прискорює лише сайти, що відповідають довше за `RATE_LIMIT_INTERVAL`. |
 | `ROBOTS_CACHE_TTL` | `1h` | TTL кешованої robots policy; дозволений максимум становить `24h`. |
 | `ALLOW_PRIVATE_TARGETS` | `false` | Дозвіл на локальні та приватні IP-цілі. |
+| `AUDITOR_RESTART` | `no` | Docker restart policy для `parser`. Windows launcher встановлює `unless-stopped` для `serve`, щоб розклади працювали після перезавантаження, і `no` для batch `run`. |
+| `EGRESS_GUARD_REQUIRED` | `false` | Compose вмикає: parser не починає роботу, доки у його network namespace не діють правила `egress-guard`. |
 | `HTTP_MAX_RETRIES` | `2` | Кількість повторів idempotent HTTP-запиту після transient failure. |
 | `DB_MAX_RETRIES` | `2` | Кількість повторів PostgreSQL-операції. Mutations повторюються лише після гарантованого rollback або помилки до відправлення запиту. |
 | `RETRY_BASE_DELAY` | `200ms` | Початкова межа exponential backoff. |
@@ -670,10 +680,10 @@ gitleaks detect --source . --redact
 - Поточна observability-модель містить JSON logs, `run_id` і фінальні counters. Prometheus endpoint та distributed tracing потребують окремого довгоживучого control plane або collector deployment.
 - `ALLOW_PRIVATE_TARGETS=false` залишайте стандартним значенням для публічного сканування.
 - Для стандартного NAT64-префікса `64:ff9b::/96` валідатор окремо перевіряє вбудовану IPv4-адресу, а локальний `64:ff9b:1::/48` блокує повністю. Власний network-specific `Pref64` потрібно додатково закривати на мережевому рівні deployment-середовища.
-- `Retry-After` для HTTP `429/503` застосовується per host і обмежується максимумом `5m`; для конкретного URL очікування додатково обмежується залишком `HTTP_TOTAL_TIMEOUT` або `ROBOTS_TOTAL_TIMEOUT`.
+- HTTP `429/503` зупиняє чергу лише відповідного host. `Retry-After` обмежується максимумом `5m`; без нього для 429 діє власна зростаюча пауза до `1m`. Пауза не витрачає `HTTP_TOTAL_TIMEOUT` інших URL. Якщо сервер відмовляє 8 разів поспіль або понад 10 хвилин, Site Crawl зупиняється зі статусом `failed`, залишає неперевірені сторінки `pending` і дозволяє відновлення; у режимі списку URL цього host отримують `rate_limited`. Це означає «не перевірено», а не помилку сторінки.
 - Базовий Compose не публікує порт PostgreSQL на host. Необов'язковий `docker-compose.db-access.yml` відкриває його лише на `127.0.0.1` для локальних інструментів.
 - `Dockerfile.postgres` та named volumes `pgdata`/`reports` уникають host bind mounts, тому stack працює і з remote Docker daemon у Minikube. Windows launcher копіює report files на host через Docker API.
-- Base images закріплені digest, а виправлені runtime-пакети OpenSSL і `libuuid` — точними версіями; оновлюйте ці значення лише разом із повторним Trivy scan обох образів.
+- Base images закріплені digest. Для виправлених runtime-пакетів задано мінімальні версії: репозиторії Alpine та Debian видаляють старі ревізії, тому точна версія ламала б нову збірку. Після оновлення мінімальних версій повторіть Trivy scan образів.
 - Parser image запускається від numeric non-root user `10001:10001`.
 - Compose resource limits (`cpus`, `mem_limit`) утримують локальний стек у прогнозованих межах.
 - `STOP_GRACE_PERIOD` має перевищувати суму `SHUTDOWN_TIMEOUT` і `FINALIZATION_TIMEOUT` щонайменше на `5s`; parser перевіряє цей інваріант до підключення до PostgreSQL, а Compose використовує те саме значення для `stop_grace_period`.

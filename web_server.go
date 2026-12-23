@@ -135,6 +135,7 @@ func (s *webServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/audits/{id}/duplicates", s.duplicateReport)
 	mux.HandleFunc("POST /api/audits/{id}/cancel", s.cancel)
 	mux.HandleFunc("POST /api/audits/{id}/resume", s.resume)
+	mux.HandleFunc("POST /api/audits/{id}/continue-redirect", s.continueFromRedirect)
 	mux.HandleFunc("GET /api/audits/{id}/export/{format}", s.export)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, 404, "not_found", "Endpoint не знайдено")

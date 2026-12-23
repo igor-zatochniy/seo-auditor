@@ -2,7 +2,9 @@
 
 ## Мережевий захист
 
-Базовий Compose запускає `parser` у мережевому просторі `egress-guard`. Лише guard має `NET_ADMIN`; parser працює як UID 10001 без capabilities. До готовності IPv4/IPv6 firewall parser не запускається. Оновлення правил атомарне для кожної IP-сім’ї, кожні 15 с адреси сервісів перевіряються повторно. При помилці старі заборони не видаляються.
+Базовий Compose запускає `parser` у мережевому просторі `egress-guard`. Лише guard має `NET_ADMIN`; parser працює як UID 10001 без capabilities. До готовності IPv4/IPv6 firewall parser не запускається. Оновлення правил атомарне для кожної IP-сім’ї, кожні 15 с адреси сервісів перевіряються повторно. При помилці старі заборони не видаляються. Guard не завершується через тимчасовий збій DNS: вихід знищив би network namespace працюючого parser.
+
+Після перезапуску Docker порядок `depends_on` не застосовується, тому `parser` сам перевіряє firewall до першого з’єднання (`EGRESS_GUARD_REQUIRED=true`). Ознака локальна: правила відхиляють loopback, крім web-порту, тож з’єднання з власним тимчасовим портом вдається лише без firewall. Якщо захист не з’явився за 90 секунд, процес завершується без жодного запиту, а Docker повторює запуск згідно з `AUDITOR_RESTART`.
 
 Нові TCP-з’єднання дозволено до публічних IPv4/IPv6, конкретної IPv4-адреси `postgres:5432` та, з rendering overlay, `browser:9222`. Docker DNS і loopback healthcheck мають окремі винятки. Приватні/службові діапазони, host gateway, metadata endpoint, IPv6 ULA/link-local і перехідні NAT64/6to4 мережі не дозволено. Native Go-запуск не має цього Docker-бар’єра. Firewall не захищає від адміністратора Docker і не замінює SafeDialContext, пароль БД чи web-authentication.
 

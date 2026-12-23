@@ -8,6 +8,7 @@
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'private-files.ps1')
+. (Join-Path $PSScriptRoot 'docker-command.ps1')
 
 function Assert-BackupWindows {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
@@ -97,7 +98,7 @@ function Invoke-AuditorBackup {
     $path = [IO.Path]::GetFullPath($File)
     if ($Mode -ne 'Verify') {
         if (-not $Container) {
-            $Container = (& docker compose ps -q postgres | Out-String).Trim()
+            $Container = (Invoke-DockerCommand compose ps -q postgres | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) { throw 'Не вдалося знайти PostgreSQL контейнер.' }
         }
         if ($Container -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') { throw 'Потрібен конкретний PostgreSQL контейнер.' }

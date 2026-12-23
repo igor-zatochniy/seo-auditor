@@ -71,6 +71,7 @@ services:
       retries: 12
       start_period: 30s
     environment:
+      EGRESS_GUARD_REQUIRED: "true"
       WEB_ADDR: ":8080"
       WEB_ACCESS_TOKEN: ${WEB_ACCESS_TOKEN:-}
       MAX_WEB_URLS_PER_RUN: ${MAX_WEB_URLS_PER_RUN:-10000}
@@ -108,7 +109,7 @@ services:
       MAX_HTML_BODY_BYTES: ${MAX_HTML_BODY_BYTES:-8388608}
       MAX_HTML_TOKEN_BYTES: ${MAX_HTML_TOKEN_BYTES:-5242880}
       RATE_LIMIT_INTERVAL: ${RATE_LIMIT_INTERVAL:-500ms}
-      MAX_CONCURRENT_PER_HOST: ${MAX_CONCURRENT_PER_HOST:-1}
+      MAX_CONCURRENT_PER_HOST: ${MAX_CONCURRENT_PER_HOST:-2}
       ROBOTS_CACHE_TTL: ${ROBOTS_CACHE_TTL:-1h}
       ALLOW_PRIVATE_TARGETS: "false"
       HTTP_MAX_RETRIES: ${HTTP_MAX_RETRIES:-2}
@@ -121,7 +122,9 @@ services:
       egress-guard:
         condition: service_healthy
         restart: true
-    restart: "no"
+    # serve має пережити перезавантаження ПК, інакше розклади мовчки зупиняться.
+    # Для AUDITOR_MODE=run залишайте "no": інакше завершений batch запуститься знову.
+    restart: "${AUDITOR_RESTART:-no}"
     read_only: true
     volumes:
       - reports:/app/reports

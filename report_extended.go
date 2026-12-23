@@ -223,8 +223,9 @@ func (s *webServer) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	format := r.PathValue("format")
-	if format != "html" && format != "csv" {
-		writeWebError(w, 400, "invalid_format", "Формат: html або csv")
+	issues := format == "issues-html" || format == "issues-csv"
+	if format != "html" && format != "csv" && !issues {
+		writeWebError(w, 400, "invalid_format", "Формат: html, csv, issues-html або issues-csv")
 		return
 	}
 	// A repeatable-read transaction produces a consistent export, including during a resumed run.
@@ -246,6 +247,10 @@ func (s *webServer) export(w http.ResponseWriter, r *http.Request) {
 	}
 	if run.Status == auditRunStatusRunning {
 		writeWebError(w, 409, "audit_running", "Повний експорт доступний після завершення аудиту")
+		return
+	}
+	if issues {
+		s.exportIssues(w, r, tx, run, format == "issues-csv")
 		return
 	}
 	visit := func(fn func(reportRecord) error) error {
@@ -281,6 +286,34 @@ func (s *webServer) export(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		slog.Error("Не вдалося завершити експорт", "run_id", id, "error", sanitizeError(err))
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func (s *webServer) exportIssues(w http.ResponseWriter, r *http.Request, q reportQuerier, run webRun, asCSV bool) {
+	extension, contentType := "html", "text/html; charset=utf-8"
+	if asCSV {
+		extension, contentType = "csv", "text/csv; charset=utf-8"
+	}
+	var report auditIssuesReport
+	if !asCSV {
+		var err error
+		if report, err = loadIssuesReport(r.Context(), q, run); err != nil {
+			webDBError(w, err)
+			return
+		}
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="seo-issues-`+run.ID+`.`+extension+`"`)
+	w.Header().Set("Content-Type", contentType)
+	var err error
+	if asCSV {
+		err = writeIssuesCSV(r.Context(), w, q, run.ID)
+	} else {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; sandbox")
+		err = issuesReportTemplate.Execute(w, report)
+	}
+	if err != nil {
+		slog.Error("Не вдалося завершити експорт проблем", "run_id", run.ID, "error", sanitizeError(err))
 		panic(http.ErrAbortHandler)
 	}
 }
