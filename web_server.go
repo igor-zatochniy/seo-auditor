@@ -35,6 +35,7 @@ type webServer struct {
 	manager       *AuditManager
 	queries       chan struct{}
 	submissions   chan struct{}
+	sitemapQueue  sitemapQueueCache
 }
 
 func serveAuditor(ctx context.Context, pool *pgxpool.Pool, cfg Config) int {

@@ -20,7 +20,8 @@
 	const fieldText = (record, key) => record.html_parsed === false && htmlFields.has(key) || key === "robots_allowed" && record[key] == null ? "Не перевірено" : key === "soft_404_status" ? ({possible:"Можливий soft 404 — перевірте вручну",not_detected:"Сигнал не виявлено",not_checked:"Не перевірено"}[record[key]] || text(record[key])) : key === "crawl_depth" && record[key] != null && record.crawl_depth_provisional ? `${record[key]} · попередня оцінка` : text(record[key]);
 	Object.assign(filters, {possible_soft_404:"Можливий soft 404",unchecked_internal:"Є неперевірені внутрішні цілі"});
   const el = (tag, value, cls) => { const node = document.createElement(tag); if(value != null) node.textContent = value; if(cls) node.className = cls; return node; };
-  const statusBadge = status => el("span", labels[status] || status, "badge " + (status === "completed" ? "success" : status === "failed" ? "error" : ["redirect","blocked_by_robots","completed_with_errors","abandoned"].includes(status) ? "warning" : ""));
+  const statusText = run => run.status === "canceled" && run.resumable ? "Зупинено" : labels[run.status] || run.status;
+  const statusBadge = (status, label) => el("span", label || labels[status] || status, "badge " + (status === "completed" ? "success" : status === "failed" ? "error" : ["redirect","blocked_by_robots","completed_with_errors","abandoned"].includes(status) ? "warning" : ""));
   const metricStatusKeys = new Set(["title_status", "description_status", "description_mobile_status"]);
   metricStatusKeys.add("googlebot_2mb_status");
   const metricBadge = value => el("span", text(value), "badge " + (["Recommended","Safe","OK"].includes(value) ? "success" : ["Borderline","May truncate","Unknown (incomplete HTML)"].includes(value) ? "warning" : ["High truncation risk","Likely truncate","Missing","Googlebot cutoff risk"].includes(value) ? "error" : ""));
@@ -34,20 +35,21 @@
     return data;
   }
   function formatDate(value) { return value ? new Date(value).toLocaleString("uk-UA") : "—"; }
-  function elapsed(start, finish) { const s = Math.max(0,Math.round(((finish ? new Date(finish) : new Date()) - new Date(start))/1000)); return s < 60 ? s+" с" : Math.floor(s/60)+" хв "+s%60+" с"; }
+  function elapsed(start, finish) { const s = Math.max(0,Math.round(((finish ? new Date(finish) : new Date()) - new Date(start))/1000)); return s < 60 ? s+" с" : s < 3600 ? Math.floor(s/60)+" хв "+s%60+" с" : Math.floor(s/3600)+" год "+Math.floor(s%3600/60)+" хв"; }
+  function roughTime(seconds) { const minutes = Math.max(1,Math.round(seconds/60)); if(minutes < 60) return minutes+" хв"; const rounded = Math.round(minutes/5)*5; return Math.floor(rounded/60)+" год"+(rounded%60 ? " "+rounded%60+" хв" : ""); }
   async function loadHistory() {
     const data = await api("/api/audits?cursor="+encodeURIComponent(historyCursor));
     const list = $("history-list"); list.replaceChildren(); historyNext = data.next;
     for(const run of data.runs) {
       const link = el("a",null,"history-row"); link.href = "/audits/"+run.id;
       for(const [label,value] of [["Початок",formatDate(run.started_at)],["Аудит",run.id.slice(0,8)],["Статус",run.status],["URL",run.total],["Завдання без збою",run.successful],["Збої виконання",run.failed]]) {
-        const cell = el("span"); cell.append(el("small",label)); cell.append(label === "Статус" ? statusBadge(value) : el("span",value));
+        const cell = el("span"); cell.append(el("small",label)); cell.append(label === "Статус" ? statusBadge(value,statusText(run)) : el("span",value));
         if(label === "Початок") cell.append(el("small",elapsed(run.started_at,run.finished_at)));
         link.append(cell);
       }
       link.title = "Тривалість: "+elapsed(run.started_at,run.finished_at); link.append(el("span","→"));
       const item = el("div",null,"history-item"), remove = el("button","Видалити","danger history-delete"); remove.type = "button";
-      remove.disabled = !deletable(run); remove.title = remove.disabled ? "Спочатку скасуйте аудит" : "Видалити аудит";
+      remove.disabled = !deletable(run); remove.title = remove.disabled ? "Спочатку зупиніть аудит" : "Видалити аудит";
       remove.setAttribute("aria-label",`Видалити аудит ${run.id.slice(0,8)} від ${formatDate(run.started_at)}`);
       remove.onclick = safely(()=>askDelete(run)); item.append(link,remove); list.append(item);
     }
@@ -87,7 +89,7 @@
   async function submit(event) {
     event.preventDefault(); notice(""); $("submit").disabled=true;
     const site=document.querySelector('input[name="mode"]:checked').value==="site";
-    const body=site?{mode:"site",site:{root_url:$("root-url").value,max_pages:Number($("max-pages").value),max_depth:Number($("max-depth").value),use_sitemaps:$("use-sitemaps").checked}}:{urls:$("urls").value};
+    const body=site?{mode:"site",site:{root_url:$("root-url").value,max_pages:Number($("max-pages").value),max_depth:Number($("max-depth").value),use_sitemaps:$("use-sitemaps").checked,exclude:$("exclude").value.split(",").map(s=>s.trim()).filter(Boolean),skip_variants:$("skip-variants").checked}}:{urls:$("urls").value};
 	if(site)body.site.discover_rendered_links=$("render-javascript").checked&&$("discover-rendered").checked;
 	body.render_javascript=$("render-javascript").checked;
 	body.speed=document.querySelector('input[name="speed"]:checked').value;
@@ -105,12 +107,20 @@
     const texts={
       redirect_followed:()=>`Адреса ${info.from} перенаправляє на ${info.to}. Це той самий сайт, тому обхід виконано з кінцевої адреси.`,
       redirect_external:()=>`Стартова адреса ${info.from} перенаправляє${info.http?" (HTTP "+info.http+")":""} на інший сайт: ${info.to}. Перевірено лише редирект, сторінки кінцевого сайту не обходились.`,
-      throttled:()=>`Сайт ${info.host} відповідає «забагато запитів» (HTTP 429/503), тому аудит іде повільніше. Це обмеження самого сайту: за швидшого темпу замість сторінок були б помилки.`,
-      rate_limited:()=>"Сервер стабільно обмежує запити (HTTP 429/503). Обхід зупинено, щоб не записати хибні помилки. Відновіть аудит пізніше: уже перевірені сторінки збережено."
+      throttled:()=>`Сайт ${info.host} обмежує кількість запитів (HTTP 429/503)${info.pace>0?`: зараз це близько ${info.pace<10?info.pace.toFixed(1).replace(".",","):Math.round(info.pace)} сторінок за хвилину`:"; програма підбирає темп, який він дозволяє"}. Швидше замість сторінок були б помилки. Щоб прискорити, попросіть адміністратора сайту додати вашу IP-адресу у винятки або виключіть зайві розділи в новому аудиті.`,
+      rate_limited:()=>"Сервер стабільно обмежує запити (HTTP 429/503). Обхід зупинено, щоб не записати хибні помилки. Відновіть аудит пізніше: уже перевірені сторінки збережено.",
+      offline:()=>`Немає зв’язку із сайтом ${info.host}. Перевірте інтернет: аудит продовжиться сам, щойно зв’язок з’явиться, а сторінки не позначаються як помилкові.`,
+      unreachable:()=>"Зв’язок із сайтом зник і не відновився за пів години, тому обхід зупинено. Перевірте інтернет і натисніть «Відновити аудит»: уже перевірені сторінки збережено."
     };
     const known=Boolean(info&&texts[info.kind]);
     $("run-notice").hidden=!known; $("run-notice-text").textContent=known?texts[info.kind]():"";
     $("continue-redirect").hidden=!known||info.kind!=="redirect_external";
+  }
+  function renderEstimate(p) {
+    const stopped=p.run.status==="canceled"&&p.run.resumable, show=stopped||p.run.status==="running"&&p.remaining>0; $("run-estimate").hidden=!show; if(!show) return;
+    if(stopped) { $("run-estimate").textContent="Аудит зупинено. Протягом 30 днів його можна продовжити кнопкою «Відновити аудит»: перевірені сторінки вдруге не скануються."; return; }
+    const pages=p.remaining.toLocaleString("uk-UA");
+    $("run-estimate").textContent=p.remaining_seconds?`Залишилося приблизно ${roughTime(p.remaining_seconds)} · сторінок у черзі: ${pages}. Аудит можна зупинити й продовжити пізніше.`:`Сторінок у черзі: ${pages}. Прогноз часу з’явиться, коли стане відомий темп.`;
   }
   let analyticsData;
   async function analytics() {
@@ -133,7 +143,7 @@
       const p=await api(`/api/audits/${runID}/progress`); const run=p.run;
       $("tab-graph").hidden=run.mode!=="site";
       $("tab-coverage").hidden=run.mode!=="site";$("tab-facets").hidden=run.mode!=="site";
-      const badge=statusBadge(run.status); badge.id="run-status"; $("run-status").replaceWith(badge);
+      const badge=statusBadge(run.status,statusText(run)); badge.id="run-status"; $("run-status").replaceWith(badge);
       $("run-reference").textContent="АУДИТ / "+run.id;
       $("run-time").textContent=`${formatDate(run.started_at)} · ${elapsed(run.started_at,run.finished_at)}`;
       $("run-progress").value=p.percentage; $("percentage").textContent=Math.round(p.percentage)+"%";
@@ -142,7 +152,7 @@
       $("cancel").hidden=run.status!=="running"; $("resume").hidden=!run.resumable; $("delete").hidden=!deletable(run); $("delete").onclick=safely(()=>askDelete(run));
       for(const format of ["issues-html","issues-csv","html","csv"]) { $(format+"-export").setAttribute("aria-disabled",String(run.status==="running")); }
       if(refreshCount++%10===0 || lastStatus!==run.status) { await analytics(); await results(); if(run.mode==="site") await graph(); }
-      lastStatus=run.status; renderSummary(p,analyticsData); renderNotice(run.status!=="running"?p.notice:p.throttled_host?{kind:"throttled",host:p.throttled_host}:null);
+      lastStatus=run.status; renderSummary(p,analyticsData); renderNotice(run.status!=="running"?p.notice:p.offline_host?{kind:"offline",host:p.offline_host}:p.throttled_host?{kind:"throttled",host:p.throttled_host,pace:p.pages_per_minute}:null); renderEstimate(p);
       if(run.status==="running") pollTimer=setTimeout(progress,1000);
     } catch(error) { notice(error.message); pollTimer=setTimeout(progress,3000); }
   }
@@ -243,7 +253,7 @@
       const site=document.querySelector('input[name="mode"]:checked').value==="site";
       $("limit-label").textContent="До "+(site?Number($("max-pages").max):schema.max_urls).toLocaleString("uk-UA")+" URL";
       $("list-input").hidden=site;$("site-input").hidden=!site;$("urls").disabled=site;$("urls").required=!site;$("root-url").required=site;
-      for(const id of ["root-url","max-pages","max-depth","use-sitemaps"])$(id).disabled=!site;
+      for(const id of ["root-url","max-pages","max-depth","use-sitemaps","skip-variants","exclude"])$(id).disabled=!site;
 	  discoveryControl();
       $("clear").hidden=site;document.querySelector(".input-counts").hidden=site;
     });
@@ -258,7 +268,7 @@
     $("graph-next").onclick=safely(()=>{if(graphNext)graphCursors.push(graphNext);return graph();});
     $("graph-previous").onclick=safely(()=>{if(graphCursors.length>1)graphCursors.pop();return graph();});
     $("columns-button").onclick=()=>{columnOptions();$("columns-dialog").showModal();}; $("reset-columns").onclick=()=>{columns=defaults.slice();try{localStorage.removeItem("seo-columns");}catch{}columnOptions();renderTable();};
-    $("cancel").onclick=safely(async()=>{ $("cancel").disabled=true; try{await api(`/api/audits/${runID}/cancel`,{});$("cancel").textContent="Завершення…";await progress();}finally{$("cancel").disabled=false;} });
+    $("cancel").onclick=safely(async()=>{ $("cancel").disabled=true; try{await api(`/api/audits/${runID}/cancel`,{});$("cancel").textContent="Завершення…";await progress();}finally{$("cancel").disabled=false;$("cancel").textContent="Зупинити аудит";} });
     $("resume").onclick=safely(async()=>{ $("resume").disabled=true;try{await api(`/api/audits/${runID}/resume`,{});await progress();}finally{$("resume").disabled=false;} });
     $("continue-redirect").onclick=safely(async()=>{ $("continue-redirect").disabled=true;try{const run=await api(`/api/audits/${runID}/continue-redirect`,{});location.assign("/audits/"+run.id);}finally{$("continue-redirect").disabled=false;} });
     const reset=()=>{cursors=[""];return results();}; $("filter").onchange=safely(reset);$("page-size").onchange=safely(reset);

@@ -124,17 +124,22 @@ func TestRateEstimateFollowsServerWindow(t *testing.T) {
 	manager := newHostPolicyManager(20*time.Millisecond, 16, 16, time.Minute)
 	state := manager.getOrCreateStateLocked("example.com")
 	now := time.Now()
-	state.throttledSince, state.served = now.Add(-time.Minute), 30
-	if got := manager.sustainableInterval(state, now); got < 2*time.Second || got > 2200*time.Millisecond {
+	// Сайт віддав 30 сторінок одразу й до кінця хвилини мовчав.
+	state.resumedAt, state.served = now.Add(-time.Minute), 30
+	if got := manager.resumedInterval(state, now); got < 2*time.Second || got > 2200*time.Millisecond {
 		t.Fatalf("interval = %s for a limit of 30 requests per minute", got)
+	}
+	// Після рівного обходу відмова означає лише невелике перевищення.
+	state.interval, state.trend, state.paced = 1900*time.Millisecond, 2*time.Second, hostSteadySuccesses
+	if got := manager.refusedInterval(state); got != 2160*time.Millisecond || state.refusedPace != 2*time.Second {
+		t.Fatalf("interval = %s, refused pace = %s after a steady crawl", got, state.refusedPace)
 	}
 }
 
 func TestThrottledHostIsReportedOnlyForActiveRun(t *testing.T) {
 	manager := &AuditManager{active: "run"}
-	host := "example.com"
-	manager.throttled.Store(&host)
-	if manager.throttledHost("run") != host || manager.throttledHost("other") != "" {
+	manager.throttled.Store(&hostSlowdown{host: "example.com", interval: time.Second})
+	if got := manager.slowdown("run"); got == nil || got.host != "example.com" || manager.slowdown("other") != nil {
 		t.Fatal("throttled host is attributed to a wrong run")
 	}
 }

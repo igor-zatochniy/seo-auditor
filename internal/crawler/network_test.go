@@ -89,3 +89,34 @@ func TestBlockedUnusualIPv6Addresses(t *testing.T) {
 		t.Fatal("mixed public/private answer accepted")
 	}
 }
+
+func TestNormalizeTargetURLEncodesQueryLikeBrowser(t *testing.T) {
+	received := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { received <- r.RequestURI }))
+	defer server.Close()
+	for raw, want := range map[string]string{
+		"/search?str=чай-набір":          "/search?str=%D1%87%D0%B0%D0%B9-%D0%BD%D0%B0%D0%B1%D1%96%D1%80",
+		"/search?q=a b&c=\"d\"<e>'f'":    "/search?q=a%20b&c=%22d%22%3Ce%3E%27f%27",
+		"/search?q=%D1%87%D0%B0%D0%B9+a": "/search?q=%D1%87%D0%B0%D0%B9+a",
+		"/list?a[]=1&b={x}|y&c=100%":     "/list?a[]=1&b={x}|y&c=100%",
+	} {
+		normalized, err := NormalizeTargetURL(server.URL+raw, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Get(normalized)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: HTTP %d", raw, resp.StatusCode)
+		}
+		if got := <-received; got != want {
+			t.Errorf("%s: sent %q, want %q", raw, got, want)
+		}
+		if again, _ := NormalizeTargetURL(normalized, true); again != normalized {
+			t.Errorf("normalization is not stable: %q -> %q", normalized, again)
+		}
+	}
+}

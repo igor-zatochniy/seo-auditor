@@ -37,6 +37,15 @@ type auditRunCompletion struct {
 	FailedURLs     int
 }
 
+// Після цього строку вихідні адреси зупиненого аудиту стираються, а
+// відновити його вже не можна.
+const canceledRunResumePeriod = 30 * 24 * time.Hour
+
+func canceledRunResumableSQL(run string) string {
+	return `(` + run + `.status='canceled' AND EXISTS(SELECT 1 FROM audit_run_targets ct
+	 WHERE ct.run_id=` + run + `.id AND ct.status='canceled' AND ct.request_url<>''))`
+}
+
 func createAuditRun(ctx context.Context, dbPool *pgxpool.Pool, cfg *Config) error {
 	if cfg == nil {
 		return fmt.Errorf("audit run configuration is required")
@@ -67,7 +76,7 @@ func createAuditRun(ctx context.Context, dbPool *pgxpool.Pool, cfg *Config) erro
 			     worker_instance_id = EXCLUDED.worker_instance_id,
 			     owner_generation = audit_runs.owner_generation + 1,
 			     status = EXCLUDED.status
-			 WHERE audit_runs.status IN ($4, $5)
+			 WHERE (audit_runs.status IN ($4, $5) OR `+canceledRunResumableSQL("audit_runs")+`)
 			   AND NOT EXISTS(SELECT 1 FROM audit_schedule_runs sr WHERE sr.run_id=audit_runs.id)
 			 RETURNING owner_generation`,
 			cfg.RunID,
@@ -311,7 +320,8 @@ func clearAuditRunTargetURLs(
 				     WHERE target.run_id = $1
 				       AND run.status IN ($3, $4, $5, $6)
 				       AND target.request_url <> ''
-				       AND target.status IN ($7, $8, $9)
+				       -- Незавершені адреси зупиненого аудиту потрібні для відновлення.
+				       AND target.status IN ($7, $8)
 				     ORDER BY target.target_id
 				     LIMIT $2
 				     FOR UPDATE OF target SKIP LOCKED
@@ -330,7 +340,6 @@ func clearAuditRunTargetURLs(
 				auditRunStatusCanceled,
 				auditTargetStatusCompleted,
 				auditTargetStatusFailed,
-				auditTargetStatusCanceled,
 			)
 			if err != nil {
 				return err
@@ -353,6 +362,14 @@ func clearRetainedTerminalAuditRunTargetURLs(
 	dbPool *pgxpool.Pool,
 	cfg Config,
 ) (int64, error) {
+	// Черга однотипних адрес потрібна лише аудиту, який ще можна продовжити.
+	if err := withDBMutationRetry(ctx, cfg, "clear_retained_variant_urls", func(queryCtx context.Context) error {
+		_, err := dbPool.Exec(queryCtx, `DELETE FROM audit_site_variants v USING audit_runs run WHERE run.id=v.run_id
+			AND (run.status IN ('completed','completed_with_errors') OR run.status='canceled' AND run.finished_at<CURRENT_TIMESTAMP-$1::INTERVAL)`, canceledRunResumePeriod.String())
+		return err
+	}); err != nil {
+		return 0, err
+	}
 	var totalCleared int64
 	for {
 		var cleared int64
@@ -365,7 +382,7 @@ func clearRetainedTerminalAuditRunTargetURLs(
 				     JOIN audit_runs AS run ON run.id = target.run_id
 				     WHERE run.status IN ($2, $3, $4, $5)
 				       AND target.request_url <> ''
-				       AND target.status IN ($6, $7, $8)
+				       AND (target.status IN ($6, $7) OR target.status = $8 AND run.finished_at < CURRENT_TIMESTAMP - $9::INTERVAL)
 				     ORDER BY target.run_id, target.target_id
 				     LIMIT $1
 				     FOR UPDATE OF target SKIP LOCKED
@@ -384,6 +401,7 @@ func clearRetainedTerminalAuditRunTargetURLs(
 				auditTargetStatusCompleted,
 				auditTargetStatusFailed,
 				auditTargetStatusCanceled,
+				canceledRunResumePeriod.String(),
 			)
 			if err != nil {
 				return err

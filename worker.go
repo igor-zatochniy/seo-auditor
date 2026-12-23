@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,17 +40,39 @@ func worker(
 		fatal = onFatal[0]
 	}
 
+	reachability := hostReachabilityFrom(operationCtx)
+	var repeated *AuditTarget
+	restarts := 0
+	// restartAfter залишає сторінку на ще одну спробу, якщо зник зв'язок із сайтом.
+	restartAfter := func(target AuditTarget, started time.Time, err error) (restart, stop bool) {
+		if restarts >= maxNetworkPageRestarts {
+			return false, false
+		}
+		restart, waitErr := reachability.restartPage(schedulingCtx, target.RequestURL, started, err)
+		if restart {
+			restarts++
+			repeated = &target
+			workerLogger.Warn("Сторінку буде перевірено ще раз після обриву з'єднання", "target_id", target.TargetID, "url", target.SafeURL, "error", sanitizeError(err))
+		}
+		return restart, waitErr != nil && stopForPoliteness(workerLogger, target, waitErr, fatal)
+	}
+
 	for {
 		var target AuditTarget
-		select {
-		case <-schedulingCtx.Done():
-			workerLogger.Debug("Worker не приймає нові задачі після сигналу зупинки")
-			return
-		case queuedTarget, ok := <-jobs:
-			if !ok {
+		if repeated != nil {
+			target, repeated = *repeated, nil
+		} else {
+			restarts = 0
+			select {
+			case <-schedulingCtx.Done():
+				workerLogger.Debug("Worker не приймає нові задачі після сигналу зупинки")
 				return
+			case queuedTarget, ok := <-jobs:
+				if !ok {
+					return
+				}
+				target = queuedTarget
 			}
-			target = queuedTarget
 		}
 		if schedulingCtx.Err() != nil {
 			workerLogger.Debug("Worker залишає заплановану задачу для наступного запуску")
@@ -69,6 +92,11 @@ func worker(
 		if err != nil {
 			if stopForPoliteness(workerLogger, target, err, fatal) {
 				return
+			}
+			if restart, stop := restartAfter(target, start, err); stop {
+				return
+			} else if restart {
+				continue
 			}
 			wrappedErr := fmt.Errorf("worker %d cannot verify robots.txt for %s: %s", id, target.SafeURL, sanitizeError(err))
 			result := failedScanResult(SEOData{
@@ -140,6 +168,11 @@ func worker(
 			if stopForPoliteness(workerLogger, target, err, fatal) {
 				return
 			}
+			if restart, stop := restartAfter(target, start, err); stop {
+				return
+			} else if restart {
+				continue
+			}
 			baseData.Duration = time.Since(start)
 			wrappedErr := fmt.Errorf("worker %d network request failed for %s: %s", id, target.SafeURL, sanitizeError(err))
 			result := failedScanResult(baseData, requestErrorCode(err, errorCodeRequestFailed), wrappedErr)
@@ -147,6 +180,7 @@ func worker(
 			results <- result
 			continue
 		}
+		reachability.markResponded(req.URL)
 		baseData.XRobotsTag, baseData.XRobotsTagTruncated, baseData.XRobotsTagOriginalLength =
 			robotsHeaderDirectives(resp.Header)
 		baseData.GEO.HTTP = httpObservation(resp.StatusCode)
@@ -195,6 +229,11 @@ func worker(
 				reqCancel()
 				if stopForPoliteness(workerLogger, target, err, fatal) {
 					return
+				}
+				if restart, stop := restartAfter(target, start, err); stop {
+					return
+				} else if restart {
+					continue
 				}
 				baseData.Duration = time.Since(start)
 				result := failedScanResult(baseData, requestErrorCode(err, errorCodeRequestFailed), fmt.Errorf("unconditional revalidation failed: %s", sanitizeError(err)))
@@ -250,6 +289,17 @@ func worker(
 			reqCancel()
 			baseData.Duration = time.Since(start)
 			result := failedScanResult(baseData, errorCodeRateLimited, fmt.Errorf("worker %d stopped retrying %s: server keeps answering HTTP 429", id, target.SafeURL))
+			result.Target = target
+			results <- result
+			continue
+		}
+
+		if botChallenge(resp) {
+			// Захист сайту показав перевірку на бота: справжній стан сторінки невідомий.
+			resp.Body.Close()
+			reqCancel()
+			baseData.Duration = time.Since(start)
+			result := failedScanResult(baseData, errorCodeBotChallenge, fmt.Errorf("worker %d received a bot check instead of %s (HTTP %d)", id, target.SafeURL, resp.StatusCode))
 			result.Target = target
 			results <- result
 			continue
@@ -329,6 +379,11 @@ func worker(
 		data.GEO.Search.GPTBotRules = searchRules.GPTBotRules
 		data.GEO.Search.AIPolicies = searchRules.AIPolicies
 		if err != nil {
+			if restart, stop := restartAfter(target, start, err); stop {
+				return
+			} else if restart {
+				continue
+			}
 			data.RobotsAllowed = true
 			data.RobotsOutcome = robotsOutcomeAllowed
 			data.Duration = time.Since(start)
@@ -362,6 +417,11 @@ func worker(
 	}
 }
 
+// botChallenge розпізнає сторінку перевірки Cloudflare за її заголовком.
+func botChallenge(resp *http.Response) bool {
+	return resp.StatusCode >= 400 && strings.EqualFold(resp.Header.Get("Cf-Mitigated"), "challenge")
+}
+
 func requestErrorCode(err error, fallback string) string {
 	if errors.Is(err, errHostThrottled) {
 		return errorCodeRateLimited
@@ -379,6 +439,11 @@ func stopForPoliteness(logger *slog.Logger, target AuditTarget, err error, fatal
 	if errors.Is(err, errHostThrottled) && fatal != nil {
 		logger.Warn("Сервер стабільно відповідає 429/503; обхід зупинено до відновлення", "target_id", target.TargetID, "url", target.SafeURL)
 		fatal(fmt.Errorf("stop site crawl: %w", errHostThrottled))
+		return true
+	}
+	if errors.Is(err, errHostUnreachable) && fatal != nil {
+		logger.Warn("Зв'язок із сайтом не відновився; обхід зупинено до відновлення", "target_id", target.TargetID, "url", target.SafeURL)
+		fatal(fmt.Errorf("stop site crawl: %w", errHostUnreachable))
 		return true
 	}
 	return false

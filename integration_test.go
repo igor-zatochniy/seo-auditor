@@ -2058,7 +2058,7 @@ func TestCanceledCompletionWaitsForPostgreSQLTargetLock(t *testing.T) {
 	).Scan(&runStatus, &targetStatus, &retainedURL); err != nil {
 		t.Fatalf("read canceled run state: %v", err)
 	}
-	if runStatus != auditRunStatusCanceled || targetStatus != auditTargetStatusCanceled || retainedURL != "" {
+	if runStatus != auditRunStatusCanceled || targetStatus != auditTargetStatusCanceled || retainedURL == "" {
 		t.Fatalf(
 			"canceled completion left inconsistent state: run=%q target=%q request_url=%q",
 			runStatus,

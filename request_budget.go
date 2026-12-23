@@ -25,11 +25,12 @@ type requestBudget struct {
 	timer     *time.Timer
 	deadline  time.Time
 	remaining time.Duration
+	total     time.Duration
 	pauses    int
 }
 
 func withRequestBudget(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	budget := &requestBudget{Context: parent, done: make(chan struct{}), remaining: timeout}
+	budget := &requestBudget{Context: parent, done: make(chan struct{}), remaining: timeout, total: timeout}
 	budget.mu.Lock()
 	budget.startLocked()
 	budget.mu.Unlock()
@@ -125,14 +126,30 @@ func (b *requestBudget) pause() func() {
 	}
 }
 
+// refund повертає сторінці час, витрачений на відмову сайту: 429 описує темп
+// обходу, тож повільні відмови не повинні робити сторінку «недоступною».
+func (b *requestBudget) refund(spent time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.err != nil || spent <= 0 {
+		return
+	}
+	if b.pauses == 0 {
+		b.timer.Stop()
+		b.remaining = max(time.Until(b.deadline), 0)
+	}
+	b.remaining = min(b.remaining+spent, b.total)
+	if b.pauses == 0 {
+		b.startLocked()
+	}
+}
+
 // Довга пауза сервера не має затримувати скасування аудиту.
 func withPolitenessInterrupt(ctx, lifecycle context.Context) context.Context {
 	return context.WithValue(ctx, politenessInterruptKey{}, lifecycle)
 }
 
-func politenessInterrupt(ctx context.Context) <-chan struct{} {
-	if lifecycle, ok := ctx.Value(politenessInterruptKey{}).(context.Context); ok {
-		return lifecycle.Done()
-	}
-	return nil
+func politenessLifecycle(ctx context.Context) context.Context {
+	lifecycle, _ := ctx.Value(politenessInterruptKey{}).(context.Context)
+	return lifecycle
 }

@@ -24,6 +24,10 @@ type siteCrawlOptions struct {
 	MaxDepth         int    `json:"max_depth"`
 	UseSitemaps      bool   `json:"use_sitemaps"`
 	DiscoverRendered bool   `json:"discover_rendered_links"`
+	// Exclude — фрагменти адрес, які не треба сканувати, наприклад /ru/ або ?.
+	Exclude []string `json:"exclude,omitempty"`
+	// SkipVariants пропускає однотипні сторінки з параметрами, якщо вибірка закрита від індексації.
+	SkipVariants bool `json:"skip_variants,omitempty"`
 }
 
 type siteCrawl struct {
@@ -32,6 +36,8 @@ type siteCrawl struct {
 	MaxDepth            int
 	UseSitemaps         bool
 	DiscoverRendered    bool
+	Exclude             []string
+	SkipVariants        bool
 	SitemapState        string
 	CompetitorSelection *competitorDiscovery
 	sitemapCandidates   []siteCandidate
@@ -74,7 +80,8 @@ func validateSiteOptions(options *siteCrawlOptions, allowPrivate bool) error {
 		return err
 	}
 	options.RootURL = root
-	return nil
+	options.Exclude, err = normalizeExcludePatterns(options.Exclude)
+	return err
 }
 
 func rollbackSiteTransaction(tx pgx.Tx, cfg Config) {
@@ -120,8 +127,8 @@ func insertSiteAuditRun(ctx context.Context, tx pgx.Tx, cfg Config, options site
 	if !options.UseSitemaps {
 		state = "disabled"
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO audit_site_crawls(run_id,origin,root_safe_url,key_check,max_pages,max_depth,use_sitemaps,sitemap_state,discover_rendered_links)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, cfg.RunID, origin, redactURL(options.RootURL), fingerprintURL(cfg.TargetFingerprintKey, "site-crawl:"+cfg.RunID), options.MaxPages, options.MaxDepth, options.UseSitemaps, state, options.DiscoverRendered); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO audit_site_crawls(run_id,origin,root_safe_url,key_check,max_pages,max_depth,use_sitemaps,sitemap_state,discover_rendered_links,exclude_patterns,skip_variants)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::TEXT[],'{}'),$11)`, cfg.RunID, origin, redactURL(options.RootURL), fingerprintURL(cfg.TargetFingerprintKey, "site-crawl:"+cfg.RunID), options.MaxPages, options.MaxDepth, options.UseSitemaps, state, options.DiscoverRendered, options.Exclude, options.SkipVariants); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO audit_run_targets(run_id,target_id,request_url) VALUES($1,1,$2)`, cfg.RunID, options.RootURL); err != nil {
@@ -141,8 +148,8 @@ func loadSiteCrawl(ctx context.Context, pool *pgxpool.Pool, cfg Config) (*siteCr
 	defer cancel()
 	var site siteCrawl
 	var keyCheck []byte
-	err := pool.QueryRow(ctx, `SELECT origin,max_pages,max_depth,use_sitemaps,sitemap_state,key_check,competitor_selection,discover_rendered_links FROM audit_site_crawls WHERE run_id=$1`, cfg.RunID).
-		Scan(&site.Origin, &site.MaxPages, &site.MaxDepth, &site.UseSitemaps, &site.SitemapState, &keyCheck, &site.CompetitorSelection, &site.DiscoverRendered)
+	err := pool.QueryRow(ctx, `SELECT origin,max_pages,max_depth,use_sitemaps,sitemap_state,key_check,competitor_selection,discover_rendered_links,exclude_patterns,skip_variants FROM audit_site_crawls WHERE run_id=$1`, cfg.RunID).
+		Scan(&site.Origin, &site.MaxPages, &site.MaxDepth, &site.UseSitemaps, &site.SitemapState, &keyCheck, &site.CompetitorSelection, &site.DiscoverRendered, &site.Exclude, &site.SkipVariants)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -180,6 +187,13 @@ func claimSiteTargetBatch(ctx context.Context, pool *pgxpool.Pool, cfg Config, l
 				}
 				continue
 			}
+			if len(sites) > 0 {
+				if promoted, err := promoteSiteVariants(ctx, pool, cfg, sites[0]); err != nil {
+					return nil, err
+				} else if promoted {
+					continue
+				}
+			}
 			return nil, nil
 		}
 		batch, err := claimTargetURLBatch(ctx, pool, cfg, limit, *depth)
@@ -188,6 +202,14 @@ func claimSiteTargetBatch(ctx context.Context, pool *pgxpool.Pool, cfg Config, l
 				batch[i].DiscoverLinks = true
 			}
 			return batch, err
+		}
+		// Сторінки sitemap не залежать одна від одної: чекати найповільнішу з
+		// пачки означало б простій решти workers.
+		if *depth >= sitemapFrontierBase && len(sites) > 0 && len(sites[0].sitemapCandidates) > 0 {
+			if err := promoteSiteSitemapBatch(ctx, pool, cfg, sites[0]); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		timer := time.NewTimer(50 * time.Millisecond)
 		select {

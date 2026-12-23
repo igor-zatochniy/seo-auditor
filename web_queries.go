@@ -232,9 +232,9 @@ func loadResultPage(ctx context.Context, pool *pgxpool.Pool, id string, q result
 	return page, rows.Err()
 }
 
-const webRunColumns = `run.id::TEXT, CASE WHEN EXISTS(SELECT 1 FROM audit_site_crawls sc WHERE sc.run_id=run.id) THEN 'site' ELSE 'list' END, run.status, run.total_urls, run.successful_urls, run.failed_urls,
+var webRunColumns = `run.id::TEXT, CASE WHEN EXISTS(SELECT 1 FROM audit_site_crawls sc WHERE sc.run_id=run.id) THEN 'site' ELSE 'list' END, run.status, run.total_urls, run.successful_urls, run.failed_urls,
 	run.started_at, run.finished_at,
-	(run.targets_captured_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM audit_schedule_runs sr WHERE sr.run_id=run.id) AND (run.status IN ('failed','abandoned') OR
+	(run.targets_captured_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM audit_schedule_runs sr WHERE sr.run_id=run.id) AND (run.status IN ('failed','abandoned') OR ` + canceledRunResumableSQL("run") + ` OR
 	 (run.status='running' AND run.heartbeat_at < CURRENT_TIMESTAMP - $2::INTERVAL))), run.render_javascript`
 
 func scanWebRun(row pgx.Row) (webRun, error) {
@@ -332,7 +332,7 @@ func loadWebProgress(ctx context.Context, pool *pgxpool.Pool, cfg Config, id str
 		}
 	}
 	if p.Run.Total > 0 {
-		p.Percentage = 100 * float64(p.Counts["completed"]+p.Counts["failed"]+p.Counts["canceled"]) / float64(p.Run.Total)
+		p.Percentage = 100 * float64(p.Counts["completed"]+p.Counts["failed"]) / float64(p.Run.Total)
 	}
 	return p, rows.Err()
 }
