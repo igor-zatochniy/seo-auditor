@@ -16,12 +16,14 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 
 FROM alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
 
+# Мінімальні версії з виправленнями: Alpine видаляє старі ревізії з репозиторію,
+# тому точна версія ламає нову збірку одразу після оновлення пакета.
 RUN apk add --no-cache --upgrade \
-        musl=1.2.6-r3 \
-        musl-utils=1.2.6-r3 \
-        zlib=1.4-r0 \
-        libcrypto3=3.5.9-r0 \
-        libssl3=3.5.9-r0 && \
+        'musl>=1.2.6-r3' \
+        'musl-utils>=1.2.6-r3' \
+        'zlib>=1.4-r0' \
+        'libcrypto3>=3.5.9-r0' \
+        'libssl3>=3.5.9-r0' && \
     addgroup -S -g 10001 app && \
     adduser -S -D -H -u 10001 -G app app && \
     mkdir -p /app/reports && \

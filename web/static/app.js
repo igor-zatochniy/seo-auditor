@@ -71,6 +71,16 @@
       const item=el("div",null,"summary-item"); item.append(el("span",name,"summary-label"),el("strong",value,"summary-value")); summary.append(item);
     }
   }
+  function renderNotice(info) {
+    const texts={
+      redirect_followed:()=>`Адреса ${info.from} перенаправляє на ${info.to}. Це той самий сайт, тому обхід виконано з кінцевої адреси.`,
+      redirect_external:()=>`Стартова адреса ${info.from} перенаправляє${info.http?" (HTTP "+info.http+")":""} на інший сайт: ${info.to}. Перевірено лише редирект, сторінки кінцевого сайту не обходились.`,
+      rate_limited:()=>"Сервер стабільно обмежує запити (HTTP 429/503). Обхід зупинено, щоб не записати хибні помилки. Відновіть аудит пізніше: уже перевірені сторінки збережено."
+    };
+    const known=Boolean(info&&texts[info.kind]);
+    $("run-notice").hidden=!known; $("run-notice-text").textContent=known?texts[info.kind]():"";
+    $("continue-redirect").hidden=!known||info.kind!=="redirect_external";
+  }
   let analyticsData;
   async function analytics() {
     analyticsData = await api(`/api/audits/${runID}/analytics`);
@@ -99,9 +109,9 @@
       $("target-states").replaceChildren();
       for(const [status,n] of Object.entries(p.counts)){ const span=el("span",labels[status]+" "); span.append(el("strong",n)); $("target-states").append(span); }
       $("cancel").hidden=run.status!=="running"; $("resume").hidden=!run.resumable;
-      for(const format of ["html","csv"]) { $(format+"-export").setAttribute("aria-disabled",String(run.status==="running")); }
+      for(const format of ["issues-html","issues-csv","html","csv"]) { $(format+"-export").setAttribute("aria-disabled",String(run.status==="running")); }
       if(refreshCount++%10===0 || lastStatus!==run.status) { await analytics(); await results(); if(run.mode==="site") await graph(); }
-      lastStatus=run.status; renderSummary(p,analyticsData);
+      lastStatus=run.status; renderSummary(p,analyticsData); renderNotice(run.status==="running"?null:p.notice);
       if(run.status==="running") pollTimer=setTimeout(progress,1000);
     } catch(error) { notice(error.message); pollTimer=setTimeout(progress,3000); }
   }
@@ -208,7 +218,7 @@
     $("history-refresh").onclick=safely(()=>{historyCursor="";return loadHistory();}); $("history-next").onclick=safely(()=>{historyCursor=historyNext;return loadHistory();});
     document.querySelectorAll("[data-close]").forEach(button=>button.onclick=()=>$(button.dataset.close).close());
     if(!runID) { await loadHistory(); return; }
-    for(const format of ["html","csv"]) $(format+"-export").href=`/api/audits/${runID}/export/${format}`;
+    for(const format of ["issues-html","issues-csv","html","csv"]) $(format+"-export").href=`/api/audits/${runID}/export/${format}`;
     for(const view of ["overview","pages","graph","international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"]) $("tab-"+view).onclick=()=>{for(const name of ["overview","pages","graph","international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"]) { $(name).hidden=name!==view; $("tab-"+name).setAttribute("aria-selected",String(name===view)); } if(["international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"].includes(view)) document.dispatchEvent(new Event("seo:"+view+"-open")); };
     $("graph-filter").onchange=safely(resetGraph);$("graph-target").onchange=safely(resetGraph);
     $("graph-reset").onclick=safely(()=>{$("graph-target").value="";$("graph-filter").value="all";return resetGraph();});
@@ -217,6 +227,7 @@
     $("columns-button").onclick=()=>{columnOptions();$("columns-dialog").showModal();}; $("reset-columns").onclick=()=>{columns=defaults.slice();try{localStorage.removeItem("seo-columns");}catch{}columnOptions();renderTable();};
     $("cancel").onclick=safely(async()=>{ $("cancel").disabled=true; try{await api(`/api/audits/${runID}/cancel`,{});$("cancel").textContent="Завершення…";await progress();}finally{$("cancel").disabled=false;} });
     $("resume").onclick=safely(async()=>{ $("resume").disabled=true;try{await api(`/api/audits/${runID}/resume`,{});await progress();}finally{$("resume").disabled=false;} });
+    $("continue-redirect").onclick=safely(async()=>{ $("continue-redirect").disabled=true;try{const run=await api(`/api/audits/${runID}/continue-redirect`,{});location.assign("/audits/"+run.id);}finally{$("continue-redirect").disabled=false;} });
     const reset=()=>{cursors=[""];return results();}; $("filter").onchange=safely(reset);$("page-size").onchange=safely(reset);
     let searchTimer; $("search").oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(safely(reset),300);};
     $("next").onclick=safely(()=>{cursors.push(next);return results();});$("previous").onclick=safely(()=>{cursors.pop();return results();});

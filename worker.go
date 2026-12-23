@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -32,6 +33,11 @@ func worker(
 ) {
 	defer wg.Done()
 	workerLogger := slog.With("worker_id", id)
+	operationCtx = withPolitenessInterrupt(operationCtx, schedulingCtx)
+	var fatal func(error)
+	if len(onFatal) > 0 {
+		fatal = onFatal[0]
+	}
 
 	for {
 		var target AuditTarget
@@ -52,8 +58,8 @@ func worker(
 
 		if err := markAuditRunTargetStarted(operationCtx, dbPool, target, cfg); err != nil {
 			workerLogger.Warn("Не вдалося позначити target як running", "target_id", target.TargetID, "url", target.SafeURL, "error", err)
-			if len(onFatal) > 0 && onFatal[0] != nil {
-				onFatal[0](err)
+			if fatal != nil {
+				fatal(err)
 			}
 			continue
 		}
@@ -61,6 +67,9 @@ func worker(
 
 		allowed, searchRules, err := robotsCache.inspectTarget(operationCtx, robotsClient, target.RequestURL, cfg.RobotsTotalTimeout)
 		if err != nil {
+			if stopForPoliteness(workerLogger, target, err, fatal) {
+				return
+			}
 			wrappedErr := fmt.Errorf("worker %d cannot verify robots.txt for %s: %s", id, target.SafeURL, sanitizeError(err))
 			result := failedScanResult(SEOData{
 				GEO:           &geo.Signals{Search: searchRules},
@@ -68,7 +77,7 @@ func worker(
 				RobotsAllowed: false,
 				RobotsOutcome: robotsOutcomeUnavailable,
 				Duration:      time.Since(start),
-			}, errorCodeRobotsUnavailable, wrappedErr)
+			}, requestErrorCode(err, errorCodeRobotsUnavailable), wrappedErr)
 			result.Target = target
 			results <- result
 			continue
@@ -102,7 +111,7 @@ func worker(
 			}
 		}
 
-		reqCtx, reqCancel := context.WithTimeout(operationCtx, cfg.HTTPTotalTimeout)
+		reqCtx, reqCancel := withRequestBudget(operationCtx, cfg.HTTPTotalTimeout)
 		reqCtx, httpObservation := observeHTTP(reqCtx)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.RequestURL, nil)
 		if err != nil {
@@ -128,9 +137,12 @@ func worker(
 		resp, err := pageClient.Do(req)
 		if err != nil {
 			reqCancel()
+			if stopForPoliteness(workerLogger, target, err, fatal) {
+				return
+			}
 			baseData.Duration = time.Since(start)
 			wrappedErr := fmt.Errorf("worker %d network request failed for %s: %s", id, target.SafeURL, sanitizeError(err))
-			result := failedScanResult(baseData, errorCodeRequestFailed, wrappedErr)
+			result := failedScanResult(baseData, requestErrorCode(err, errorCodeRequestFailed), wrappedErr)
 			result.Target = target
 			results <- result
 			continue
@@ -181,8 +193,11 @@ func worker(
 			resp, err = pageClient.Do(req)
 			if err != nil {
 				reqCancel()
+				if stopForPoliteness(workerLogger, target, err, fatal) {
+					return
+				}
 				baseData.Duration = time.Since(start)
-				result := failedScanResult(baseData, errorCodeRequestFailed, fmt.Errorf("unconditional revalidation failed: %s", sanitizeError(err)))
+				result := failedScanResult(baseData, requestErrorCode(err, errorCodeRequestFailed), fmt.Errorf("unconditional revalidation failed: %s", sanitizeError(err)))
 				result.Target = target
 				results <- result
 				continue
@@ -225,6 +240,18 @@ func worker(
 			baseData.RedirectURL = redirectURL
 			baseData.Duration = time.Since(start)
 			results <- Result{Target: target, Data: baseData}
+			continue
+		}
+
+		if resp.StatusCode == http.StatusTooManyRequests {
+			// 429 описує обмеження для crawler, а не стан сторінки: у звіті це
+			// «не перевірено», а не битий URL сайту.
+			resp.Body.Close()
+			reqCancel()
+			baseData.Duration = time.Since(start)
+			result := failedScanResult(baseData, errorCodeRateLimited, fmt.Errorf("worker %d stopped retrying %s: server keeps answering HTTP 429", id, target.SafeURL))
+			result.Target = target
+			results <- result
 			continue
 		}
 
@@ -333,6 +360,28 @@ func worker(
 		case results <- Result{Target: target, Data: data}:
 		}
 	}
+}
+
+func requestErrorCode(err error, fallback string) string {
+	if errors.Is(err, errHostThrottled) {
+		return errorCodeRateLimited
+	}
+	return fallback
+}
+
+// stopForPoliteness залишає target для відновлення, коли аудит зупиняють під
+// час паузи host або коли єдиний host Site Crawl не приймає запити.
+func stopForPoliteness(logger *slog.Logger, target AuditTarget, err error, fatal func(error)) bool {
+	if errors.Is(err, errPolitenessInterrupted) {
+		logger.Debug("Worker залишає target: аудит зупинено під час паузи host", "target_id", target.TargetID)
+		return true
+	}
+	if errors.Is(err, errHostThrottled) && fatal != nil {
+		logger.Warn("Сервер стабільно відповідає 429/503; обхід зупинено до відновлення", "target_id", target.TargetID, "url", target.SafeURL)
+		fatal(fmt.Errorf("stop site crawl: %w", errHostThrottled))
+		return true
+	}
+	return false
 }
 
 type capturedResponseBody struct {

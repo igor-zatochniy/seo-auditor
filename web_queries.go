@@ -322,6 +322,15 @@ func loadWebProgress(ctx context.Context, pool *pgxpool.Pool, cfg Config, id str
 		}
 		p.Counts[status] = n
 	}
+	if err = rows.Err(); err != nil {
+		return p, err
+	}
+	rows.Close()
+	if p.Run.Mode == "site" {
+		if p.Notice, err = loadSiteNotice(ctx, pool, id); err != nil {
+			return p, err
+		}
+	}
 	if p.Run.Total > 0 {
 		p.Percentage = 100 * float64(p.Counts["completed"]+p.Counts["failed"]+p.Counts["canceled"]) / float64(p.Run.Total)
 	}

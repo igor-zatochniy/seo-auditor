@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
-
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -13,6 +16,12 @@ type resultPersistenceHooks struct {
 	before    func(context.Context, pgx.Tx) error
 	after     func(context.Context, pgx.Tx, Result) error
 	onFailure func(error)
+}
+
+// Клас 22 — некоректні значення: транзакцію відкочено, повтор із тими самими даними не допоможе.
+func isRejectedDataError(err error) bool {
+	var pgError *pgconn.PgError
+	return errors.As(err, &pgError) && strings.HasPrefix(pgError.Code, "22")
 }
 
 func saveResults(ctx context.Context, dbPool *pgxpool.Pool, results <-chan Result, cfg Config, hooks ...resultPersistenceHooks) ResultSummary {
@@ -180,132 +189,149 @@ func saveResults(ctx context.Context, dbPool *pgxpool.Pool, results <-chan Resul
 			fingerprintKeyID = DefaultTargetFingerprintKeyID
 		}
 
-		dbWriteCtx, writeCancel := context.WithTimeout(ctx, cfg.DBWriteTimeout)
-		err := retryDBMutation(
-			dbWriteCtx,
-			"save_audit_result",
-			retryPolicy{maxRetries: cfg.DBMaxRetries, baseDelay: cfg.RetryBaseDelay, maxDelay: cfg.RetryMaxDelay},
-			func() error {
-				tx, err := dbPool.Begin(dbWriteCtx)
-				if err != nil {
-					return err
-				}
-				defer func() {
-					_ = tx.Rollback(dbWriteCtx)
-				}()
-				if hook.before != nil {
-					if err := hook.before(dbWriteCtx, tx); err != nil {
+		persist := func(d SEOData, resultFailed bool, res Result) error {
+			dbWriteCtx, writeCancel := context.WithTimeout(ctx, cfg.DBWriteTimeout)
+			defer writeCancel()
+			return retryDBMutation(
+				dbWriteCtx,
+				"save_audit_result",
+				retryPolicy{maxRetries: cfg.DBMaxRetries, baseDelay: cfg.RetryBaseDelay, maxDelay: cfg.RetryMaxDelay},
+				func() error {
+					tx, err := dbPool.Begin(dbWriteCtx)
+					if err != nil {
 						return err
 					}
-				}
+					defer func() {
+						_ = tx.Rollback(dbWriteCtx)
+					}()
+					if hook.before != nil {
+						if err := hook.before(dbWriteCtx, tx); err != nil {
+							return err
+						}
+					}
 
-				if _, err := tx.Exec(
-					dbWriteCtx,
-					query,
-					cfg.RunID,
-					target.TargetID,
-					d.URL,
-					target.Fingerprint,
-					fingerprintKeyID,
-					d.StatusCode,
-					d.ScanStatus,
-					d.ErrorCode,
-					d.ErrorMessage,
-					d.IsRedirect,
-					d.RedirectURL,
-					d.Title,
-					d.TitleStatus,
-					d.Description,
-					d.DescriptionStatus,
-					d.H1,
-					d.H1Count,
-					d.H2ToH6Status,
-					d.OGTitle,
-					d.OGDescription,
-					d.OGImage,
-					d.TwitterCard,
-					d.InternalLinksCount,
-					d.ExternalLinksCount,
-					d.LinksCount,
-					d.CanonicalURL,
-					d.IsSelfCanonical,
-					d.MetaRobots,
-					d.XRobotsTag,
-					d.RobotsAllowed,
-					d.RobotsOutcome,
-					d.HasJsonLd,
-					d.HasViewport,
-					d.TotalImages,
-					d.ImagesMissingAlt,
-					d.WordCount,
-					d.Duration.Milliseconds(),
-					d.SafeURLTruncated,
-					d.SafeURLOriginalLength,
-					d.RedirectURLTruncated,
-					d.RedirectURLOriginalLength,
-					d.TitleTruncated,
-					d.TitleOriginalLength,
-					d.H1Truncated,
-					d.H1OriginalLength,
-					d.OGTitleTruncated,
-					d.OGTitleOriginalLength,
-					d.OGImageTruncated,
-					d.OGImageOriginalLength,
-					d.TwitterCardTruncated,
-					d.TwitterCardOriginalLength,
-					d.CanonicalURLTruncated,
-					d.CanonicalURLOriginalLength,
-					d.MetaRobotsTruncated,
-					d.MetaRobotsOriginalLength,
-					d.XRobotsTagTruncated,
-					d.XRobotsTagOriginalLength,
-					d.TitleCharCount,
-					d.TitleWidthPX,
-					d.DescriptionCharCount,
-					d.DescriptionWidthPX,
-					d.DescriptionMobileStatus,
-					d.SERPWidthModel,
-					d.SERPWidthApproximate,
-					d.HTMLRawBytes,
-					d.HTMLSizeComplete,
-					d.Googlebot2MBStatus,
-					d.GEO,
-					d.Rendering.JSON(),
-					d.International,
-					d.ContentSignature,
-					d.StructuredData,
-					d.HTTPResponseStatus,
-					d.ReusedFromRunID,
-					d.URLSignals,
-				); err != nil {
-					return err
-				}
-				if cfg.ConditionalRequests {
-					if err := storeHTTPSnapshot(dbWriteCtx, tx, cfg, target.TargetID, d); err != nil {
+					if _, err := tx.Exec(
+						dbWriteCtx,
+						query,
+						cfg.RunID,
+						target.TargetID,
+						d.URL,
+						target.Fingerprint,
+						fingerprintKeyID,
+						d.StatusCode,
+						d.ScanStatus,
+						d.ErrorCode,
+						d.ErrorMessage,
+						d.IsRedirect,
+						d.RedirectURL,
+						d.Title,
+						d.TitleStatus,
+						d.Description,
+						d.DescriptionStatus,
+						d.H1,
+						d.H1Count,
+						d.H2ToH6Status,
+						d.OGTitle,
+						d.OGDescription,
+						d.OGImage,
+						d.TwitterCard,
+						d.InternalLinksCount,
+						d.ExternalLinksCount,
+						d.LinksCount,
+						d.CanonicalURL,
+						d.IsSelfCanonical,
+						d.MetaRobots,
+						d.XRobotsTag,
+						d.RobotsAllowed,
+						d.RobotsOutcome,
+						d.HasJsonLd,
+						d.HasViewport,
+						d.TotalImages,
+						d.ImagesMissingAlt,
+						d.WordCount,
+						d.Duration.Milliseconds(),
+						d.SafeURLTruncated,
+						d.SafeURLOriginalLength,
+						d.RedirectURLTruncated,
+						d.RedirectURLOriginalLength,
+						d.TitleTruncated,
+						d.TitleOriginalLength,
+						d.H1Truncated,
+						d.H1OriginalLength,
+						d.OGTitleTruncated,
+						d.OGTitleOriginalLength,
+						d.OGImageTruncated,
+						d.OGImageOriginalLength,
+						d.TwitterCardTruncated,
+						d.TwitterCardOriginalLength,
+						d.CanonicalURLTruncated,
+						d.CanonicalURLOriginalLength,
+						d.MetaRobotsTruncated,
+						d.MetaRobotsOriginalLength,
+						d.XRobotsTagTruncated,
+						d.XRobotsTagOriginalLength,
+						d.TitleCharCount,
+						d.TitleWidthPX,
+						d.DescriptionCharCount,
+						d.DescriptionWidthPX,
+						d.DescriptionMobileStatus,
+						d.SERPWidthModel,
+						d.SERPWidthApproximate,
+						d.HTMLRawBytes,
+						d.HTMLSizeComplete,
+						d.Googlebot2MBStatus,
+						d.GEO,
+						d.Rendering.JSON(),
+						d.International,
+						d.ContentSignature,
+						d.StructuredData,
+						d.HTTPResponseStatus,
+						d.ReusedFromRunID,
+						d.URLSignals,
+					); err != nil {
 						return err
 					}
-				}
-				if err := markAuditRunTargetFinished(
-					dbWriteCtx,
-					tx,
-					cfg.RunID,
-					target.TargetID,
-					effectiveWorkerInstanceID(cfg),
-					effectiveOwnerGeneration(cfg),
-					finalAuditTargetStatus(d, resultFailed),
-					d.ErrorMessage,
-				); err != nil {
-					return err
-				}
-				if hook.after != nil {
-					if err := hook.after(dbWriteCtx, tx, res); err != nil {
+					if cfg.ConditionalRequests {
+						if err := storeHTTPSnapshot(dbWriteCtx, tx, cfg, target.TargetID, d); err != nil {
+							return err
+						}
+					}
+					if err := markAuditRunTargetFinished(
+						dbWriteCtx,
+						tx,
+						cfg.RunID,
+						target.TargetID,
+						effectiveWorkerInstanceID(cfg),
+						effectiveOwnerGeneration(cfg),
+						finalAuditTargetStatus(d, resultFailed),
+						d.ErrorMessage,
+					); err != nil {
 						return err
 					}
-				}
-				return tx.Commit(dbWriteCtx)
-			},
-		)
-		writeCancel()
+					if hook.after != nil {
+						if err := hook.after(dbWriteCtx, tx, res); err != nil {
+							return err
+						}
+					}
+					return tx.Commit(dbWriteCtx)
+				},
+			)
+		}
+		err := persist(d, resultFailed, res)
+		if err != nil && !resultFailed && isRejectedDataError(err) {
+			// Дані однієї сторінки не мають зривати весь аудит: зберігаємо
+			// контрольовану помилку без вмісту, який відхилила PostgreSQL.
+			slog.Warn("PostgreSQL відхилив дані сторінки; зберігається лише помилка", "target_id", target.TargetID, "url", d.URL, "error", sanitizeError(err))
+			rejected := failedScanResult(SEOData{
+				URL: d.URL, StatusCode: d.StatusCode, HTTPResponseStatus: d.HTTPResponseStatus,
+				RobotsAllowed: d.RobotsAllowed, RobotsOutcome: d.RobotsOutcome, Duration: d.Duration,
+			}, errorCodeStorageRejected, fmt.Errorf("page data was rejected by storage: %s", sanitizeError(err)))
+			rejected.Target = target
+			if err = persist(sanitizeSEODataForStorage(rejected.Data), true, rejected); err == nil {
+				d, resultFailed = rejected.Data, true
+				summary.Failed++
+			}
+		}
 
 		if err != nil {
 			slog.Error("Не вдалося зберегти результат SEO-аудиту", "target_id", target.TargetID, "url", d.URL, "error", sanitizeError(err))

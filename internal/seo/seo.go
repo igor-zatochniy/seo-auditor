@@ -424,7 +424,9 @@ func (p *pageParser) handleStartTag(name []byte, attributes tagAttributes) {
 			bytes.EqualFold(bytes.TrimSpace(attributes.typeValue), []byte("application/ld+json")) {
 			p.data.HasJsonLd = true
 		}
-	case bytes.Equal(name, []byte("style")):
+	case bytes.Equal(name, []byte("style")), bytes.Equal(name, []byte("noscript")):
+		// Tokenizer віддає вміст noscript сирим текстом. Це не контент сторінки
+		// й не кінець <head>: далі можуть бути title, description та canonical.
 		p.ignoredTextDepth++
 	case bytes.Equal(name, []byte("a")):
 		p.finishLink()
@@ -669,7 +671,7 @@ func (p *pageParser) handleEndTag(name []byte) {
 		p.collectFirstH1 = false
 	case bytes.Equal(name, []byte("head")):
 		p.documentPhase = documentPhaseBody
-	case bytes.Equal(name, []byte("script")), bytes.Equal(name, []byte("style")):
+	case bytes.Equal(name, []byte("script")), bytes.Equal(name, []byte("style")), bytes.Equal(name, []byte("noscript")):
 		if p.ignoredTextDepth > 0 {
 			p.ignoredTextDepth--
 		}

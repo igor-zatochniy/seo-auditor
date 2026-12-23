@@ -1,6 +1,7 @@
 param([switch]$NoBrowser)
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'private-files.ps1')
+. (Join-Path $PSScriptRoot 'docker-command.ps1')
 
 function New-AuditorSecret {
     $bytes = New-Object byte[] 32
@@ -51,15 +52,18 @@ function Initialize-AuditorEnvironment {
 
 function Start-Auditor {
     $oldMode = $env:AUDITOR_MODE
+    $oldRestart = $env:AUDITOR_RESTART
     Push-Location $PSScriptRoot
     try {
-        & docker compose version | Out-Null
+        Invoke-DockerCommand compose version | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Docker Compose is unavailable. Start Docker Desktop and retry." }
-        & docker info --format '{{.ServerVersion}}' | Out-Null
+        Invoke-DockerCommand info --format '{{.ServerVersion}}' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Docker Engine is unavailable. Start Docker Desktop and retry." }
         $settings = Initialize-AuditorEnvironment -Directory $PSScriptRoot
         $env:AUDITOR_MODE = "serve"
-        & docker compose up -d --build --wait --wait-timeout 180
+        # Schedules must survive a reboot; stop-auditor.cmd still removes the containers.
+        $env:AUDITOR_RESTART = "unless-stopped"
+        Invoke-DockerCommand compose up -d --build --wait --wait-timeout 180
         if ($LASTEXITCODE -ne 0) { throw "SEO Auditor did not start. Check Docker Compose logs; existing volumes were preserved." }
         $url = "http://127.0.0.1:$($settings['WEB_PORT'])"
         $ready = $false
@@ -72,7 +76,7 @@ function Start-Auditor {
         if (-not $ready) { throw "The local web interface is not ready." }
         Write-Host "SEO Auditor is ready at $url"
         if (-not $NoBrowser) { Start-Process -FilePath "$url/#access_token=$([Uri]::EscapeDataString($settings['WEB_ACCESS_TOKEN']))" }
-    } finally { $env:AUDITOR_MODE = $oldMode; Pop-Location }
+    } finally { $env:AUDITOR_MODE = $oldMode; $env:AUDITOR_RESTART = $oldRestart; Pop-Location }
 }
 
 if ($MyInvocation.InvocationName -ne ".") {

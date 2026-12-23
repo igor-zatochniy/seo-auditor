@@ -79,9 +79,13 @@ try {
 
     & {
         $dockerCalls = [System.Collections.Generic.List[string]]::new()
+        $restartPolicies = [System.Collections.Generic.List[string]]::new()
+        $previousRestart = $env:AUDITOR_RESTART
+        $env:AUDITOR_RESTART = 'unless-stopped'
         $previousExitCode = $global:LASTEXITCODE
         function docker {
             $dockerCalls.Add(($args -join ' '))
+            $restartPolicies.Add([string]$env:AUDITOR_RESTART)
             $global:LASTEXITCODE = 1
             if (($args -join ' ') -eq 'compose version') { $global:LASTEXITCODE = 0 }
         }
@@ -90,8 +94,13 @@ try {
             try { Invoke-Audit } catch { $failed = $true }
             Assert-Condition $failed 'The launcher continued after failed dependencies.'
             Assert-Condition ($dockerCalls.Count -eq 2) 'The parser was created before healthy dependencies.'
+            Assert-Condition ($restartPolicies[1] -eq 'no') 'A finished batch run could be restarted by Docker.'
+            Assert-Condition ($env:AUDITOR_RESTART -eq 'unless-stopped') 'The launcher did not restore AUDITOR_RESTART.'
             Assert-Condition ($dockerCalls[1] -eq 'compose up -d --build --wait postgres egress-guard') 'The launcher did not wait for the egress firewall.'
-        } finally { $global:LASTEXITCODE = $previousExitCode }
+        } finally {
+            $global:LASTEXITCODE = $previousExitCode
+            $env:AUDITOR_RESTART = $previousRestart
+        }
     }
 
     Write-Host "Windows report launcher tests passed."

@@ -12,12 +12,14 @@ resolve_ipv4() {
 }
 
 install_rules() {
-    pg_ips=$(resolve_ipv4 "$postgres_host")
-    test -n "$pg_ips"
+    # set -e не діє всередині умов: кожну відмову повертаємо явно, інакше
+    # тимчасовий збій DNS замінив би правила набором без доступу до PostgreSQL.
+    pg_ips=$(resolve_ipv4 "$postgres_host") || return 1
+    test -n "$pg_ips" || return 1
     browser_ips=''
     if test -n "$browser_host"; then
-        browser_ips=$(resolve_ipv4 "$browser_host")
-        test -n "$browser_ips"
+        browser_ips=$(resolve_ipv4 "$browser_host") || return 1
+        test -n "$browser_ips" || return 1
     fi
     {
         printf '*filter\n:INPUT ACCEPT [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n'
@@ -31,7 +33,7 @@ install_rules() {
             printf '%s\n' "-A OUTPUT -d $cidr -j REJECT"
         done
         printf '%s\n' '-A OUTPUT -p tcp -j ACCEPT' 'COMMIT'
-    } > /tmp/ipv4.rules
+    } > /tmp/ipv4.rules || return 1
     {
         printf '*filter\n:INPUT ACCEPT [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n'
         printf '%s\n' '-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT'
@@ -42,19 +44,28 @@ install_rules() {
         done
         # Дозволено лише global-unicast IPv6; NAT64, ULA, link-local та mapped IPv4 закрито.
         printf '%s\n' '-A OUTPUT -d 2000::/3 -p tcp -j ACCEPT' 'COMMIT'
-    } > /tmp/ipv6.rules
-    iptables-restore --wait 5 < /tmp/ipv4.rules
-    ip6tables-restore --wait 5 < /tmp/ipv6.rules
+    } > /tmp/ipv6.rules || return 1
+    # IPv4 останнім: parser перевіряє саме його й тоді вже має обидві таблиці.
+    ip6tables-restore --wait 5 < /tmp/ipv6.rules || return 1
+    iptables-restore --wait 5 < /tmp/ipv4.rules || return 1
 }
 
-# Parser запускається лише після healthcheck: обидві таблиці вже встановлено.
-install_rules
-touch /tmp/firewall-ready
 trap 'rm -f /tmp/firewall-ready; exit 0' TERM INT
+rm -f /tmp/firewall-ready
+# Після перезавантаження PostgreSQL може отримати DNS-ім'я пізніше за цей контейнер.
+until install_rules; do
+    echo 'Очікування адрес сервісів для firewall' >&2
+    sleep 2 & wait $! || true
+done
+# Parser запускається лише після healthcheck: обидві таблиці вже встановлено.
+touch /tmp/firewall-ready
+# Вихід із контейнера знищив би спільний network namespace працюючого parser,
+# тому за збою лишаємо попередні обмеження й повторюємо спробу.
 while sleep 15 & wait $!; do
-    if ! install_rules; then
+    if install_rules; then
+        touch /tmp/firewall-ready
+    else
         rm -f /tmp/firewall-ready
         echo 'Не вдалося оновити firewall; попередні обмеження залишено' >&2
-        exit 1
     fi
 done

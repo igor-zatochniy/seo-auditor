@@ -179,7 +179,7 @@ func (m *AuditManager) startCompetitor(ctx context.Context) (string, error) {
 	err = tx.QueryRow(ctx, `SELECT r.id::text FROM audit_runs r WHERE r.status IN ('completed','completed_with_errors')
 	 AND r.finished_at>=CURRENT_TIMESTAMP-make_interval(hours=>$3) AND r.successful_urls>=1
 	 AND EXISTS(SELECT 1 FROM audit_results a WHERE a.run_id=r.id AND a.scan_status='completed' AND a.status_code=200
-	 AND a.target_fingerprint=$2 AND a.fingerprint_key_id=$4 AND (a.geo_signals->>'version')::int>=3)
+	 AND (a.target_fingerprint=$2 OR $5 AND a.target_id=1) AND a.fingerprint_key_id=$4 AND (a.geo_signals->>'version')::int>=3)
 	 AND (NOT $5 OR EXISTS(SELECT 1 FROM audit_site_crawls sc WHERE sc.run_id=r.id AND sc.root_safe_url=$1 AND sc.max_pages>=$6 AND sc.max_depth>=2 AND sc.use_sitemaps
 	 AND sc.competitor_selection->>'version'=$7 AND sc.competitor_selection->>'query_hash'=$8 AND sc.sitemap_state='done'))
 	 ORDER BY r.finished_at DESC,r.id DESC LIMIT 1`, normalized, fingerprintURL(m.cfg.TargetFingerprintKey, normalized), hours, m.cfg.TargetFingerprintKeyID, site, maxPages, geoDiscoveryVersion, queryHash).Scan(&reusable)
@@ -247,6 +247,15 @@ func (s *webServer) processCompetitorReport(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		return true, tx.Commit(ctx)
+	}
+	// Обхід міг перейти з www на адресу без www: це той самий конкурент.
+	var actualRoot string
+	err = tx.QueryRow(ctx, "SELECT safe_url FROM audit_site_nodes WHERE run_id=$1 AND target_id=1", runID).Scan(&actualRoot)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if apex := strings.TrimPrefix(domain, "www."); err == nil && !geo.InDomain(actualRoot, domain) && geo.InDomain(actualRoot, apex) {
+		domain = apex
 	}
 	var queries []string
 	rows, err := tx.Query(ctx, "SELECT result->>'query' FROM geo_query_results WHERE report_id=$1 ORDER BY ordinal LIMIT 1000", parent)

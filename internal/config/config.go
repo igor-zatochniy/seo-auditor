@@ -52,7 +52,7 @@ const (
 	MaxEstimatedHTMLParserHeapBytes  = int64(96 * 1024 * 1024)
 	HTMLParserHeapAmplification      = int64(8)
 
-	DefaultMaxConcurrentPerHost = 1
+	DefaultMaxConcurrentPerHost = 2
 	MaxPerHostConcurrency       = 16
 	DefaultRobotsCacheTTL       = time.Hour
 	MaxRobotsCacheTTL           = 24 * time.Hour
@@ -66,6 +66,7 @@ var (
 
 type Config struct {
 	CrUXAPIKey                string
+	EgressGuardRequired       bool
 	DiscoverRenderedLinks     bool
 	ConditionalRequests       bool
 	RenderJavaScript          bool
@@ -327,6 +328,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	egressGuardRequired, err := boolFromEnv("EGRESS_GUARD_REQUIRED", false)
+	if err != nil {
+		return Config{}, err
+	}
 	renderURL := strings.TrimSpace(os.Getenv("RENDER_BROWSER_URL"))
 	renderEnabled, err := boolFromEnv("RENDER_JAVASCRIPT", false)
 	if err != nil {
@@ -344,6 +349,7 @@ func Load() (Config, error) {
 	}
 	return Config{
 		CrUXAPIKey:                strings.TrimSpace(os.Getenv("CRUX_API_KEY")),
+		EgressGuardRequired:       egressGuardRequired,
 		RenderJavaScript:          renderEnabled,
 		RenderBrowserURL:          renderURL,
 		RenderTimeout:             renderTimeout,

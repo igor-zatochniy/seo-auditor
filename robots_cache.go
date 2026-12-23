@@ -173,7 +173,7 @@ func (c *robotsPolicyCache) inspectTarget(ctx context.Context, client *http.Clie
 	if err != nil {
 		return false, search, err
 	}
-	robotsCtx, robotsCancel := context.WithTimeout(ctx, totalTimeout)
+	robotsCtx, robotsCancel := withRequestBudget(ctx, totalTimeout)
 	defer robotsCancel()
 
 	policy, err := c.policy(robotsCtx, key, func() (robotsPolicy, error) {
@@ -308,12 +308,10 @@ func (c *robotsPolicyCache) policy(
 		if entry.loading {
 			ready := entry.ready
 			entry.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return robotsPolicy{}, ctx.Err()
-			case <-ready:
-				continue
+			if err := waitForPolicy(ctx, ready); err != nil {
+				return robotsPolicy{}, err
 			}
+			continue
 		}
 
 		entry.loading = true
@@ -367,6 +365,22 @@ func (c *robotsPolicyCache) policy(
 		close(entry.ready)
 		entry.mu.Unlock()
 		return policy, fetchErr
+	}
+}
+
+// Завантаження вже обмежене бюджетом того, хто його виконує. Його пауза host
+// не повинна перетворюватися на помилку robots.txt для інших worker.
+func waitForPolicy(ctx context.Context, ready <-chan struct{}) error {
+	waitCtx := ctx
+	for budget := requestBudgetFrom(ctx); budget != nil; budget = requestBudgetFrom(waitCtx) {
+		defer budget.pause()()
+		waitCtx = budget.Context
+	}
+	select {
+	case <-waitCtx.Done():
+		return waitCtx.Err()
+	case <-ready:
+		return nil
 	}
 }
 

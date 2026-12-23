@@ -1,4 +1,5 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'docker-command.ps1')
 
 function Get-FreshAuditArchive {
     param(
@@ -49,7 +50,7 @@ function Get-ContainerReportRetentionCount {
     )
 
     $defaultRetentionCount = 100
-    $containerEnvironment = & docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $ContainerID
+    $containerEnvironment = Invoke-DockerCommand inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $ContainerID
     if ($LASTEXITCODE -ne 0) {
         return $defaultRetentionCount
     }
@@ -105,38 +106,41 @@ function Invoke-Audit {
     $latestReport = Join-Path $reportDirectory "latest-report.html"
     $auditExitCode = 1
     $previousMode = $env:AUDITOR_MODE
+    $previousRestart = $env:AUDITOR_RESTART
     $env:AUDITOR_MODE = "run"
+    # Завершений batch не повинен запускатися повторно політикою Docker.
+    $env:AUDITOR_RESTART = "no"
 
     Push-Location $projectDirectory
     try {
-        & docker compose version | Out-Null
+        Invoke-DockerCommand compose version | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Docker Compose v2 plugin недоступний у поточній PowerShell-сесії."
         }
 
-        & docker compose up -d --build --wait postgres egress-guard
+        Invoke-DockerCommand compose up -d --build --wait postgres egress-guard
         if ($LASTEXITCODE -ne 0) {
             throw "Не вдалося запустити PostgreSQL та мережевий захист через Docker Compose."
         }
 
-        & docker compose up --build --force-recreate --no-deps --no-start parser
+        Invoke-DockerCommand compose up --build --force-recreate --no-deps --no-start parser
         if ($LASTEXITCODE -ne 0) {
             throw "Не вдалося зібрати або створити parser container."
         }
 
-        $containerIDOutput = & docker compose ps -a -q parser
+        $containerIDOutput = Invoke-DockerCommand compose ps -a -q parser
         $containerID = [string]($containerIDOutput | Select-Object -First 1)
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($containerID)) {
             throw "Не вдалося визначити parser container."
         }
 
         $auditStartedAtUtc = [DateTime]::UtcNow
-        & docker start --attach $containerID.Trim()
+        Invoke-DockerCommand start --attach $containerID.Trim()
         $auditExitCode = $LASTEXITCODE
 
         try {
             New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
-            & docker compose cp "parser:/app/reports/." $reportDirectory
+            Invoke-DockerCommand compose cp "parser:/app/reports/." $reportDirectory
             if ($LASTEXITCODE -ne 0) {
                 Write-Warning "Не вдалося скопіювати HTML-звіти з Docker volume. Результат аудиту не змінено."
             } else {
@@ -154,6 +158,7 @@ function Invoke-Audit {
         }
     } finally {
         $env:AUDITOR_MODE = $previousMode
+        $env:AUDITOR_RESTART = $previousRestart
         Pop-Location
     }
 

@@ -120,7 +120,16 @@ func redactText(raw string) string {
 }
 
 func sanitizeErrorMessage(message string) string {
-	return truncateStoredErrorMessage(redactText(message))
+	return truncateStoredErrorMessage(redactText(storableText(message)))
+}
+
+// PostgreSQL TEXT не приймає U+0000 та некоректний UTF-8. Одна така сторінка
+// не повинна зривати запис результату й увесь аудит.
+func storableText(value string) string {
+	if strings.IndexByte(value, 0) >= 0 {
+		value = strings.ReplaceAll(value, "\x00", "\uFFFD")
+	}
+	return strings.ToValidUTF8(value, "\uFFFD")
 }
 
 func sanitizeError(err error) string {
@@ -224,8 +233,7 @@ func sanitizeSEODataForStorage(data SEOData) SEOData {
 
 func sanitizeGEOTextForStorage(value string, maxRunes int) string {
 	// PostgreSQL JSONB не приймає U+0000 навіть у JSON escape-послідовності.
-	value = strings.ReplaceAll(value, "\x00", "\uFFFD")
-	return truncateRunes(redactText(value), maxRunes)
+	return truncateRunes(redactText(storableText(value)), maxRunes)
 }
 
 func limitStorageStringPreservingMetadata(
@@ -245,6 +253,7 @@ func limitStorageStringPreservingMetadata(
 }
 
 func limitStorageString(value string, maxRunes int) (string, bool, int) {
+	value = storableText(value)
 	originalLength := utf8.RuneCountInString(value)
 	if originalLength <= maxRunes {
 		return value, false, 0
