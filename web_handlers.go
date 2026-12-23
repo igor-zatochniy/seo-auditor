@@ -171,7 +171,11 @@ func (s *webServer) progress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.manager != nil && p.Run.Status == auditRunStatusRunning {
-		p.Throttled = s.manager.throttledHost(id)
+		p.Offline = s.manager.offlineHost(id)
+		if err := addRunningEstimate(r.Context(), s.pool, &s.sitemapQueue, s.manager.slowdown(id), &p); err != nil {
+			webDBError(w, err)
+			return
+		}
 	}
 	writeWebJSON(w, 200, p)
 }

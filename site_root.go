@@ -17,6 +17,8 @@ import (
 
 const siteThrottledWarning = "Сервер стабільно обмежує запити (HTTP 429/503). Обхід зупинено без хибних помилок сторінок."
 
+const siteOfflineWarning = "Зв'язок із сайтом зник і не відновився. Обхід зупинено без хибних помилок сторінок."
+
 // sameSiteOrigin дозволяє автоматичний перехід лише між http/https та www/без
 // www того самого host. Інші піддомени, порти й домени потребують рішення людини.
 func sameSiteOrigin(from, to *url.URL) bool {
@@ -206,6 +208,7 @@ const (
 	siteNoticeFollowed  = "redirect_followed"
 	siteNoticeExternal  = "redirect_external"
 	siteNoticeThrottled = "rate_limited"
+	siteNoticeOffline   = "unreachable"
 )
 
 func loadSiteNotice(ctx context.Context, q reportQuerier, id string) (*siteNotice, error) {
@@ -225,6 +228,8 @@ func loadSiteNotice(ctx context.Context, q reportQuerier, id string) (*siteNotic
 	switch {
 	case warning == siteThrottledWarning && status == auditRunStatusFailed:
 		return &siteNotice{Kind: siteNoticeThrottled}, nil
+	case warning == siteOfflineWarning && status == auditRunStatusFailed:
+		return &siteNotice{Kind: siteNoticeOffline}, nil
 	case external != "":
 		return &siteNotice{Kind: siteNoticeExternal, From: redactURL(actual), To: redactURL(external), HTTP: code}, nil
 	case requested != actual:
@@ -233,11 +238,22 @@ func loadSiteNotice(ctx context.Context, q reportQuerier, id string) (*siteNotic
 	return nil, nil
 }
 
-func markSiteThrottled(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
+// siteStopWarning пояснює, чому обхід зупинився достроково.
+func siteStopWarning(cause error) string {
+	switch {
+	case errors.Is(cause, errHostThrottled):
+		return siteThrottledWarning
+	case errors.Is(cause, errHostUnreachable):
+		return siteOfflineWarning
+	}
+	return ""
+}
+
+func markSiteStopped(ctx context.Context, pool *pgxpool.Pool, cfg Config, warning string) error {
 	return withDBMutationRetry(ctx, cfg, "mark_site_throttled", func(qctx context.Context) error {
 		_, err := pool.Exec(qctx, `UPDATE audit_site_crawls s SET discovery_warning=$2 WHERE run_id=$1
 			AND EXISTS(SELECT 1 FROM audit_runs r WHERE r.id=s.run_id AND r.status='running' AND r.worker_instance_id=$3 AND r.owner_generation=$4)`,
-			cfg.RunID, siteThrottledWarning, effectiveWorkerInstanceID(cfg), effectiveOwnerGeneration(cfg))
+			cfg.RunID, warning, effectiveWorkerInstanceID(cfg), effectiveOwnerGeneration(cfg))
 		return err
 	})
 }
@@ -245,7 +261,7 @@ func markSiteThrottled(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 // Причина зупинки стосується лише попередньої спроби, не відновленого обходу.
 func clearSiteThrottled(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 	return withDBMutationRetry(ctx, cfg, "clear_site_throttled", func(qctx context.Context) error {
-		_, err := pool.Exec(qctx, `UPDATE audit_site_crawls SET discovery_warning='' WHERE run_id=$1 AND discovery_warning=$2`, cfg.RunID, siteThrottledWarning)
+		_, err := pool.Exec(qctx, `UPDATE audit_site_crawls SET discovery_warning='' WHERE run_id=$1 AND discovery_warning IN ($2,$3)`, cfg.RunID, siteThrottledWarning, siteOfflineWarning)
 		return err
 	})
 }
@@ -278,9 +294,9 @@ func (s *webServer) continueFromRedirect(w http.ResponseWriter, r *http.Request)
 	target.RawQuery, target.Fragment = "", ""
 	var options siteCrawlOptions
 	var render bool
-	if err = s.pool.QueryRow(r.Context(), `SELECT s.max_pages,s.max_depth,s.use_sitemaps,s.discover_rendered_links,r.render_javascript
+	if err = s.pool.QueryRow(r.Context(), `SELECT s.max_pages,s.max_depth,s.use_sitemaps,s.discover_rendered_links,s.exclude_patterns,s.skip_variants,r.render_javascript
 		FROM audit_site_crawls s JOIN audit_runs r ON r.id=s.run_id WHERE s.run_id=$1`, id).
-		Scan(&options.MaxPages, &options.MaxDepth, &options.UseSitemaps, &options.DiscoverRendered, &render); err != nil {
+		Scan(&options.MaxPages, &options.MaxDepth, &options.UseSitemaps, &options.DiscoverRendered, &options.Exclude, &options.SkipVariants, &render); err != nil {
 		webDBError(w, err)
 		return
 	}

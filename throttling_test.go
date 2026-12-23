@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -42,6 +43,28 @@ func TestRequestBudgetExcludesPauses(t *testing.T) {
 		t.Fatalf("unexpected errors: %v / %v", ctx.Err(), child.Err())
 	}
 	resume() // Повторний виклик не має змінювати завершений бюджет.
+}
+
+func TestRequestBudgetRefundsRefusedAttempts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := withRequestBudget(context.Background(), 10*time.Second)
+		defer cancel()
+		budget := requestBudgetFrom(ctx)
+		for range 20 {
+			time.Sleep(3 * time.Second)
+			budget.refund(3 * time.Second)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("slow refusals used up the page budget: %v", ctx.Err())
+		}
+		// Повернений час не перевищує початковий бюджет.
+		budget.refund(time.Hour)
+		time.Sleep(10*time.Second + time.Millisecond)
+		synctest.Wait()
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("budget outlived its limit: %v", ctx.Err())
+		}
+	})
 }
 
 func TestRequestBudgetFollowsParentCancellation(t *testing.T) {
@@ -87,45 +110,45 @@ func TestHostPolicyAdaptsToThrottlingAndRecovers(t *testing.T) {
 	manager := newHostPolicyManager(500*time.Millisecond, 2, 16, time.Minute)
 	state := func() *hostPolicyState { return manager.states["example.com"] }
 
-	manager.observeResponse(target, http.StatusTooManyRequests, "")
-	if s := state(); s.interval != time.Second || s.limit != 1 || time.Until(s.retryUntil) <= 0 {
+	manager.observeResponse(target, http.StatusTooManyRequests, "", time.Now())
+	if s := state(); s.interval != 750*time.Millisecond || s.limit != 1 || time.Until(s.retryUntil) <= 0 {
 		t.Fatalf("429 did not slow the host down: %+v", s)
 	}
-	manager.observeResponse(target, http.StatusTooManyRequests, "30")
-	if s := state(); s.interval != time.Second || time.Until(s.retryUntil) < 25*time.Second {
+	manager.observeResponse(target, http.StatusTooManyRequests, "30", time.Now())
+	if s := state(); s.interval != 750*time.Millisecond || time.Until(s.retryUntil) < 25*time.Second {
 		t.Fatalf("Retry-After was not applied: %+v", s)
 	}
 	// Відмови поспіль — одна подія: інтервал зростає раз, далі лише пауза.
 	for range 5 {
-		manager.observeResponse(target, http.StatusTooManyRequests, "")
+		manager.observeResponse(target, http.StatusTooManyRequests, "", time.Now())
 	}
-	if s := state(); s.interval != time.Second {
+	if s := state(); s.interval != 750*time.Millisecond {
 		t.Fatalf("one refusal episode slowed the host repeatedly: %+v", s)
 	}
 	// Одна відмова не залишає повільний сайт з одним запитом на сотні сторінок.
-	for range hostRecoverySuccesses {
-		manager.observeResponse(target, http.StatusOK, "")
+	for range hostRecoverySuccesses + 1 {
+		manager.observeResponse(target, http.StatusOK, "", time.Now())
 	}
 	if s := state(); s.limit != 2 {
 		t.Fatalf("concurrency did not recover: %+v", s)
 	}
-	for range 20 {
-		manager.observeResponse(target, http.StatusTooManyRequests, "")
-		manager.observeResponse(target, http.StatusOK, "")
+	for range 40 {
+		manager.observeResponse(target, http.StatusTooManyRequests, "", time.Now())
+		manager.observeResponse(target, http.StatusOK, "", time.Now())
 	}
 	if s := state(); s.interval != maxHostSlowInterval {
 		t.Fatalf("interval = %s, want bounded %s", s.interval, maxHostSlowInterval)
 	}
 	previous := state().interval
 	for range 1200 {
-		manager.observeResponse(target, http.StatusOK, "")
+		manager.observeResponse(target, http.StatusOK, "", time.Now())
 		if s := state(); s.interval > previous {
 			t.Fatal("recovery increased the interval")
 		} else {
 			previous = s.interval
 		}
 	}
-	if s := state(); s.interval != 500*time.Millisecond || s.limit != 2 || s.strikes != 0 {
+	if s := state(); s.interval != 500*time.Millisecond || s.limit != 2 || s.strikes != 0 || s.limited {
 		t.Fatalf("host did not recover: %+v", s)
 	}
 }
@@ -134,20 +157,20 @@ func TestSingleBrokenPageDoesNotPauseHost(t *testing.T) {
 	target, _ := url.Parse("https://example.com/")
 	manager := newHostPolicyManager(500*time.Millisecond, 2, 16, time.Minute)
 	for range maxPageUnavailableStrikes {
-		manager.observeResponse(target, http.StatusServiceUnavailable, "")
+		manager.observeResponse(target, http.StatusServiceUnavailable, "", time.Now())
 	}
 	s := manager.states["example.com"]
 	if time.Until(s.retryUntil) > 0 || s.limit != 2 || s.interval >= 2*time.Second {
 		t.Fatalf("one unavailable page paused the whole host: %+v", s)
 	}
 	for range 2 * hostRecoverySuccesses {
-		manager.observeResponse(target, http.StatusOK, "")
+		manager.observeResponse(target, http.StatusOK, "", time.Now())
 	}
 	if s.interval != 500*time.Millisecond {
 		t.Fatalf("interval did not recover quickly: %s", s.interval)
 	}
 	for range maxPageUnavailableStrikes + 1 {
-		manager.observeResponse(target, http.StatusServiceUnavailable, "")
+		manager.observeResponse(target, http.StatusServiceUnavailable, "", time.Now())
 	}
 	if time.Until(s.retryUntil) <= 0 || s.limit != 1 {
 		t.Fatalf("continuous 503 did not pause the host: %+v", s)
@@ -178,7 +201,7 @@ func TestHostPolicyRestoresConcurrencyForWaitingRequest(t *testing.T) {
 		t.Fatal("reduced concurrency was ignored")
 	case <-time.After(30 * time.Millisecond):
 	}
-	manager.observeResponse(target, http.StatusOK, "")
+	manager.observeResponse(target, http.StatusOK, "", time.Now())
 	select {
 	case err := <-acquired:
 		if err != nil {
@@ -305,4 +328,31 @@ func TestCancellationInterruptsHostPause(t *testing.T) {
 	if len(results) != 0 {
 		t.Fatalf("interrupted targets were reported as checked: %d", len(results))
 	}
+}
+
+// Зупинка не повинна чекати, доки черга дійде до сайту з повільним темпом.
+func TestCancellationInterruptsPacedQueue(t *testing.T) {
+	server := throttlingFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		htmlTestPage(w)
+	})
+	host := strings.Split(strings.TrimPrefix(server.URL, "http://"), ":")[0]
+	manager := newHostPolicyManager(time.Millisecond, 2, 16, time.Minute)
+	manager.known = map[string]time.Duration{host: 5 * time.Second}
+	scheduling, stop := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, stop)
+	started := time.Now()
+	results := runThrottledWorkers(t, scheduling, server, manager, 6, nil)
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("cancellation waited for the paced queue: %s", elapsed)
+	}
+	for _, result := range results {
+		if result.Error != nil {
+			t.Fatalf("an unsent request was reported as a page error: %v", result.Error)
+		}
+	}
+}
+
+func htmlTestPage(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, "<!doctype html><title>Page</title><h1>Page</h1>")
 }

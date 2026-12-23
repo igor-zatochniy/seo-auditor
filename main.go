@@ -49,6 +49,7 @@ const (
 	errorCodeInternal               = "internal_error"
 	errorCodeStorageRejected        = "storage_rejected"
 	errorCodeRateLimited            = "rate_limited"
+	errorCodeBotChallenge           = "bot_challenge"
 )
 
 func main() {
@@ -267,8 +268,8 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 			}
 		}
 
-		if site != nil && errors.Is(context.Cause(workCtx), errHostThrottled) {
-			if err := markSiteThrottled(finalizationCtx, dbPool, cfg); err != nil {
+		if warning := siteStopWarning(context.Cause(workCtx)); site != nil && warning != "" {
+			if err := markSiteStopped(finalizationCtx, dbPool, cfg, warning); err != nil {
 				logger.Error("Не вдалося зберегти причину зупинки обходу", "error", sanitizeError(err))
 			}
 		}
@@ -367,6 +368,8 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	)
 	hostPolicies.adaptive = cfg.AdaptiveConcurrency
 	hostPolicies.onPace, _ = signalCtx.Value(hostPaceKey{}).(func(string, time.Duration, bool))
+	hostPolicies.known = loadHostPaces(workCtx, dbPool, cfg)
+	defer rememberHostPaces(dbPool, cfg, hostPolicies)()
 	pageRetryingTransport := &retryRoundTripper{
 		base:     pageCustomTransport,
 		policies: hostPolicies,
@@ -420,6 +423,9 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 
 	operationCtx, cancelOperations := context.WithCancel(context.WithoutCancel(workCtx))
 	defer cancelOperations()
+	reachability := newHostReachability(signalCtx, pageCustomTransport)
+	reachability.onRecovered = hostPolicies.forgetOutage
+	operationCtx = withHostReachability(operationCtx, reachability)
 	processingDone := make(chan struct{})
 	shutdownGuardDone := guardGracefulShutdown(
 		workCtx,
@@ -534,6 +540,8 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	}
 	if shutdownRequested {
 		runCompletion.Status = auditRunStatusCanceled
+		// Сторінки, до яких не дійшла черга, не є збоями: їх можна продовжити.
+		runCompletion.FailedURLs -= missingResults
 		logger.Warn(
 			"Запуск аудиту скасовано до завершення стабільного набору цілей",
 			"shutdown_requested",

@@ -158,16 +158,16 @@ func applyDataRetention(ctx context.Context, pool *pgxpool.Pool, opts retentionO
 		summary.DeletedRuns++
 	}
 	summary.EligibleRuns = summary.DeletedRuns
-	// Не стираємо джерела failed/abandoned запусків: вони потрібні для resume.
+	// Не стираємо джерела failed/abandoned і нещодавно зупинених запусків: вони потрібні для resume.
 	for batch := 0; batch < 1000; batch++ {
 		tag, err := pool.Exec(ctx, `WITH batch AS (
 		 SELECT t.run_id,t.target_id FROM audit_run_targets t JOIN audit_runs r ON r.id=t.run_id
 		 WHERE r.status IN ('completed','completed_with_errors','canceled') AND t.request_url<>''
-		 AND t.status IN ('completed','failed','canceled')
+		 AND (t.status IN ('completed','failed') OR t.status='canceled' AND r.finished_at<$1)
 		 AND NOT EXISTS(SELECT 1 FROM audit_schedule_runs s WHERE s.run_id=r.id AND s.comparison_status='pending')
 		 ORDER BY t.run_id,t.target_id LIMIT 100 FOR UPDATE OF t SKIP LOCKED)
 		 UPDATE audit_run_targets t SET request_url='',request_url_cleared_at=CURRENT_TIMESTAMP
-		 FROM batch b WHERE t.run_id=b.run_id AND t.target_id=b.target_id`)
+		 FROM batch b WHERE t.run_id=b.run_id AND t.target_id=b.target_id`, cutoff)
 		if err != nil {
 			return summary, err
 		}

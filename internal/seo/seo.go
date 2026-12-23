@@ -1144,6 +1144,7 @@ func isSelfCanonicalWithBase(canonicalURL string, targetParsed, baseURL *url.URL
 		copyValue.Scheme = strings.ToLower(copyValue.Scheme)
 		copyValue.Host = normalizedAuthority(&copyValue)
 		copyValue.Fragment = ""
+		copyValue.RawQuery = crawler.EncodeQuery(copyValue.RawQuery)
 		if copyValue.Path == "" {
 			copyValue.Path = "/"
 		}

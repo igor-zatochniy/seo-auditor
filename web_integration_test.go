@@ -320,13 +320,29 @@ func TestWebCancelBeforeFirstSnapshotRead(t *testing.T) {
 		t.Fatalf("exit=%d", code)
 	}
 	run, err := loadWebRun(ctx, pool, cfg, cfg.RunID)
-	if err != nil || run.Total != 2 || run.Status != auditRunStatusCanceled {
+	if err != nil || run.Total != 2 || run.Status != auditRunStatusCanceled || !run.Resumable {
 		t.Fatalf("run=%+v error=%v", run, err)
 	}
 	var unfinished int
-	_ = pool.QueryRow(ctx, "SELECT COUNT(*) FROM audit_run_targets WHERE run_id=$1 AND (request_url<>'' OR status IN ('pending','running'))", cfg.RunID).Scan(&unfinished)
+	_ = pool.QueryRow(ctx, "SELECT COUNT(*) FROM audit_run_targets WHERE run_id=$1 AND (request_url='' OR status IN ('pending','running'))", cfg.RunID).Scan(&unfinished)
 	if unfinished != 0 {
-		t.Fatal("cancel left unfinished targets or raw URLs")
+		t.Fatal("cancel left unfinished targets or lost the URLs needed to resume")
+	}
+	// Після строку відновлення вихідні адреси стираються, а аудит лишається в історії.
+	if _, err = clearRetainedTerminalAuditRunTargetURLs(ctx, pool, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if run, err = loadWebRun(ctx, pool, cfg, cfg.RunID); err != nil || !run.Resumable {
+		t.Fatalf("a recently stopped audit lost its URLs: %+v error=%v", run, err)
+	}
+	if _, err = pool.Exec(ctx, "UPDATE audit_runs SET finished_at=finished_at-INTERVAL '31 days' WHERE id=$1", cfg.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if cleared, err := clearRetainedTerminalAuditRunTargetURLs(ctx, pool, cfg); err != nil || cleared != 2 {
+		t.Fatalf("cleared=%d error=%v", cleared, err)
+	}
+	if run, err = loadWebRun(ctx, pool, cfg, cfg.RunID); err != nil || run.Resumable {
+		t.Fatalf("run=%+v error=%v", run, err)
 	}
 }
 
@@ -402,8 +418,7 @@ func TestWebAPICancelAndExclusiveManager(t *testing.T) {
 		t.Fatalf("run=%+v err=%v", run, err)
 	}
 	var retained int
-	_ = pool.QueryRow(ctx, "SELECT count(*) FROM audit_run_targets WHERE run_id=$1 AND request_url<>''", response.ID).Scan(&retained)
-	if retained != 0 {
-		t.Fatal("canceled run retained raw URLs")
+	if err = pool.QueryRow(ctx, "SELECT count(*) FROM audit_run_targets WHERE run_id=$1 AND (request_url<>'')<>(status='canceled')", response.ID).Scan(&retained); err != nil || retained != 0 {
+		t.Fatalf("raw URLs must be kept only for pages left to resume: %d error=%v", retained, err)
 	}
 }

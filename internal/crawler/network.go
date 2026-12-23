@@ -195,8 +195,38 @@ func NormalizeTargetURL(rawURL string, allowPrivateTargets bool) (string, error)
 		return "", fmt.Errorf("private or local targets are disabled")
 	}
 	parsed.Fragment = ""
+	parsed.RawQuery = EncodeQuery(parsed.RawQuery)
 
 	return parsed.String(), nil
+}
+
+// EncodeQuery кодує параметри так само, як браузер (WHATWG URL). Пакет net/http
+// надсилає RawQuery без змін, тож кирилиця або пробіл у посиланні інакше дали б
+// HTTP 400 на робочій сторінці. Уже закодовані послідовності не змінюються.
+func EncodeQuery(raw string) string {
+	const hex = "0123456789ABCDEF"
+	unsafe := func(c byte) bool {
+		return c <= ' ' || c >= 0x7f || c == '"' || c == '#' || c == '<' || c == '>' || c == '\''
+	}
+	first := -1
+	for i := 0; i < len(raw) && first < 0; i++ {
+		if unsafe(raw[i]) {
+			first = i
+		}
+	}
+	if first < 0 {
+		return raw
+	}
+	encoded := make([]byte, first, len(raw)+32)
+	copy(encoded, raw)
+	for i := first; i < len(raw); i++ {
+		if c := raw[i]; unsafe(c) {
+			encoded = append(encoded, '%', hex[c>>4], hex[c&15])
+		} else {
+			encoded = append(encoded, c)
+		}
+	}
+	return string(encoded)
 }
 
 func IsPrivateHost(host string) bool {

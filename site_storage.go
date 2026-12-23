@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/igor-zatochniy/seo-auditor/internal/seo"
 	"github.com/jackc/pgx/v5"
@@ -13,12 +14,28 @@ type siteCandidate struct {
 	url     string
 	depth   int
 	sitemap bool
+	// variant — набір параметрів, якщо адресу взято з черги однотипних сторінок.
+	variant string
 }
 
 func lockSiteOwner(ctx context.Context, tx pgx.Tx, cfg Config) error {
 	var id string
 	return tx.QueryRow(ctx, `SELECT id::TEXT FROM audit_runs WHERE id=$1 AND status='running'
 		AND worker_instance_id=$2 AND owner_generation=$3 FOR UPDATE`, cfg.RunID, effectiveWorkerInstanceID(cfg), effectiveOwnerGeneration(cfg)).Scan(&id)
+}
+
+// isEdgeServiceURL відсіює службові адреси Cloudflare, наприклад захист email:
+// вони з'являються в HTML як посилання, але не є сторінками сайту.
+func isEdgeServiceURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && strings.HasPrefix(u.Path, "/cdn-cgi/")
+}
+
+func nullIfEmpty(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 // The caller holds the run row lock. Targets and graph identities commit together.
@@ -87,9 +104,10 @@ func addSiteTargets(ctx context.Context, tx pgx.Tx, cfg Config, site *siteCrawl,
 	var sitemapFlags []bool
 	limited := false
 	var inventory []inventoryRecord
+	var variants []variantRecord
 	for _, candidate := range candidates {
 		normalized, origin, err := normalizeSiteURL(candidate.url, cfg.AllowPrivateTargets)
-		if err != nil || origin != site.Origin {
+		if err != nil || origin != site.Origin || isEdgeServiceURL(normalized) {
 			continue
 		}
 		fp := fingerprintURL(cfg.TargetFingerprintKey, normalized)
@@ -105,6 +123,10 @@ func addSiteTargets(ctx context.Context, tx pgx.Tx, cfg Config, site *siteCrawl,
 		if total >= site.MaxPages {
 			reason |= 2
 		}
+		excluded := excludedURL(normalized, site.Exclude)
+		if excluded {
+			reason = inventoryExcluded
+		}
 		item := inventoryURL(cfg, normalized, source, reason)
 		inventory = append(inventory, item)
 		if n, ok := nodes[string(fp)]; ok {
@@ -119,8 +141,14 @@ func addSiteTargets(ctx context.Context, tx pgx.Tx, cfg Config, site *siteCrawl,
 			}
 			continue
 		}
-		if item.Shape.ResourceHint && !inSitemap {
+		if excluded || item.Shape.ResourceHint && !inSitemap {
 			continue
+		}
+		if candidate.variant == "" && !inSitemap && candidate.depth%sitemapFrontierBase <= site.MaxDepth {
+			if variant := variantSignature(site, normalized); variant != "" {
+				variants = append(variants, variantRecord{fingerprint: fp, variant: variant, url: normalized, depth: candidate.depth})
+				continue
+			}
 		}
 		if candidate.depth%sitemapFrontierBase > site.MaxDepth || total >= site.MaxPages {
 			limited = true
@@ -130,16 +158,19 @@ func addSiteTargets(ctx context.Context, tx pgx.Tx, cfg Config, site *siteCrawl,
 		total++
 		nodes[string(fp)] = node{id: maxID, depth: candidate.depth, sitemap: inSitemap}
 		targets = append(targets, []any{cfg.RunID, maxID, normalized})
-		identities = append(identities, []any{cfg.RunID, maxID, fp, redactURL(normalized), candidate.depth, inSitemap})
+		identities = append(identities, []any{cfg.RunID, maxID, fp, redactURL(normalized), candidate.depth, inSitemap, nullIfEmpty(candidate.variant)})
 	}
 	if err := storeInventory(ctx, tx, cfg.RunID, inventory); err != nil {
+		return err
+	}
+	if err := storeVariants(ctx, tx, cfg.RunID, variants); err != nil {
 		return err
 	}
 	if len(targets) > 0 {
 		if _, err = tx.CopyFrom(ctx, pgx.Identifier{"audit_run_targets"}, []string{"run_id", "target_id", "request_url"}, pgx.CopyFromRows(targets)); err != nil {
 			return err
 		}
-		if _, err = tx.CopyFrom(ctx, pgx.Identifier{"audit_site_nodes"}, []string{"run_id", "target_id", "url_fingerprint", "safe_url", "frontier_depth", "in_sitemap"}, pgx.CopyFromRows(identities)); err != nil {
+		if _, err = tx.CopyFrom(ctx, pgx.Identifier{"audit_site_nodes"}, []string{"run_id", "target_id", "url_fingerprint", "safe_url", "frontier_depth", "in_sitemap", "variant"}, pgx.CopyFromRows(identities)); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE audit_runs SET total_urls=$2 WHERE id=$1`, cfg.RunID, total); err != nil {

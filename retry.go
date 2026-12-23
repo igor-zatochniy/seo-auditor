@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,7 +17,8 @@ import (
 )
 
 const (
-	maxThrottledRetries = 10
+	// Обхід зупиняє hostPolicyManager, а не лічильник повторів однієї сторінки.
+	maxThrottledRetries = maxHostThrottleStrikes
 	// Остання спроба після паузи відрізняє перевантаження сайту від зламаної сторінки.
 	overloadRetryDelay = 1500 * time.Millisecond
 )
@@ -62,9 +64,10 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 			releaseHostLease(lease)
 			return nil, err
 		}
+		attemptStarted := time.Now()
 		resp, requestErr := base.RoundTrip(attemptRequest)
 		if t.policies != nil && resp != nil {
-			t.policies.observeResponse(req.URL, resp.StatusCode, resp.Header.Get("Retry-After"))
+			t.policies.observeResponse(req.URL, resp.StatusCode, resp.Header.Get("Retry-After"), lease.started)
 		}
 		overloaded := resp != nil && isOverloadStatus(resp.StatusCode) || requestErr != nil && req.Context().Err() == nil
 		if lease != nil {
@@ -121,7 +124,16 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		attemptCancel()
 		releaseHostLease(lease)
 
+		resumeBudget := func() {}
+		if budget := requestBudgetFrom(req.Context()); hostPaused && budget != nil {
+			budget.refund(time.Since(attemptStarted))
+			resumeBudget = budget.pause()
+		}
 		delay := retryDelay(t.policy, attempt)
+		if hostPaused && resp.StatusCode == http.StatusTooManyRequests {
+			// Паузу після 429 витримує acquire для всього host.
+			delay = 0
+		}
 		if finalRetry {
 			delay = max(delay, overloadRetryDelay)
 		}
@@ -135,6 +147,7 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 			}
 		}
 		if delay, err = clampRetryDelay(req.Context(), delay); err != nil {
+			resumeBudget()
 			return nil, err
 		}
 		slog.Warn(
@@ -143,7 +156,9 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 			"attempt", attempt+1,
 			"delay", delay.String(),
 		)
-		if err := waitForRetry(req.Context(), delay); err != nil {
+		err = waitForRetry(req.Context(), delay)
+		resumeBudget()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -227,7 +242,14 @@ func isRetryableNetworkError(err error) bool {
 	if errors.As(err, &networkError) && networkError.Timeout() {
 		return true
 	}
+	// Обірване з'єднання: сервер або мережа закрили його посеред відповіді.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		strings.Contains(err.Error(), "http2: client connection lost") || strings.Contains(err.Error(), "server sent GOAWAY") {
+		return true
+	}
 	return errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
 		errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ETIMEDOUT)

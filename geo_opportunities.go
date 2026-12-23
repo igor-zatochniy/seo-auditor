@@ -89,7 +89,7 @@ func loadOpportunityInput(ctx context.Context, tx pgx.Tx, report geoReport, rows
 		return input, err
 	}
 	input.WalkFacts = func(visit func(geo.PageFacts) error) error { return walkOpportunityFacts(ctx, tx, report, visit) }
-	err = tx.QueryRow(ctx, `SELECT graph_ready,NOT limit_reached AND sitemap_state NOT IN ('pending','partial') AND NOT EXISTS(SELECT 1 FROM audit_site_nodes WHERE run_id=$1 AND links_truncated) FROM audit_site_crawls WHERE run_id=$1`, report.SourceRunID).Scan(&input.GraphReady, &input.GraphFull)
+	err = tx.QueryRow(ctx, `SELECT graph_ready,NOT limit_reached AND cardinality(exclude_patterns)=0 AND sitemap_state NOT IN ('pending','partial') AND NOT EXISTS(SELECT 1 FROM audit_site_nodes WHERE run_id=$1 AND links_truncated) FROM audit_site_crawls WHERE run_id=$1`, report.SourceRunID).Scan(&input.GraphReady, &input.GraphFull)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return input, err
 	}

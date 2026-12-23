@@ -24,7 +24,8 @@ type AuditManager struct {
 	closed bool
 	done   chan struct{}
 	// throttled — сайт, через обмеження якого активний аудит іде повільніше.
-	throttled atomic.Pointer[string]
+	throttled atomic.Pointer[hostSlowdown]
+	offline   atomic.Pointer[string]
 	// deleting захищає від resume аудиту, який саме видаляється.
 	deleting map[string]bool
 	execute  func(context.Context, *pgxpool.Pool, Config, bool) int
@@ -94,10 +95,18 @@ func (m *AuditManager) launchLocked(cfg Config) {
 	cfg = withCrawlSpeed(cfg)
 	runCtx, cancel := context.WithCancel(m.root)
 	m.throttled.Store(nil)
-	runCtx = withHostPace(runCtx, func(host string, _ time.Duration, slowed bool) {
+	m.offline.Store(nil)
+	runCtx = withHostOutageObserver(runCtx, func(host string, active bool) {
+		if active {
+			m.offline.Store(&host)
+		} else if current := m.offline.Load(); current != nil && *current == host {
+			m.offline.Store(nil)
+		}
+	})
+	runCtx = withHostPace(runCtx, func(host string, interval time.Duration, slowed bool) {
 		if slowed {
-			m.throttled.Store(&host)
-		} else if current := m.throttled.Load(); current != nil && *current == host {
+			m.throttled.Store(&hostSlowdown{host: host, interval: interval})
+		} else if current := m.throttled.Load(); current != nil && current.host == host {
 			m.throttled.Store(nil)
 		}
 	})
@@ -116,10 +125,20 @@ func (m *AuditManager) launchLocked(cfg Config) {
 	}()
 }
 
-func (m *AuditManager) throttledHost(id string) string {
+func (m *AuditManager) slowdown(id string) *hostSlowdown {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if host := m.throttled.Load(); m.active == id && host != nil {
+	if m.active != id {
+		return nil
+	}
+	return m.throttled.Load()
+}
+
+// offlineHost називає сайт, на відновлення зв'язку з яким чекає обхід.
+func (m *AuditManager) offlineHost(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if host := m.offline.Load(); m.active == id && host != nil {
 		return *host
 	}
 	return ""

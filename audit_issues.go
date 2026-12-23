@@ -150,8 +150,8 @@ var auditIssues = []auditIssue{
 		Fix:   "Додайте посилання на важливі сторінки з головної або розділів.",
 		where: resultFilters["deep_pages"], evidence: "'Кліків: '||n.crawl_depth"},
 	{Key: "not_checked", Priority: issueLow, Title: "Не вдалося перевірити",
-		Fix: "Це не підтверджена помилка сайту. Повторіть перевірку сторінки; за HTTP 429 зменште темп обходу.",
-		where: "r.scan_status='failed' AND r.error_code IN ('" + errorCodeRateLimited + "','" + errorCodeStorageRejected + "','" + errorCodeResponseParseFailed + "','" +
+		Fix: "Це не підтверджена помилка сайту. Повторіть перевірку сторінки. За bot_challenge додайте IP-адресу аудитора у винятки захисту сайту, наприклад Cloudflare.",
+		where: "r.scan_status='failed' AND r.error_code IN ('" + errorCodeRateLimited + "','" + errorCodeBotChallenge + "','" + errorCodeStorageRejected + "','" + errorCodeResponseParseFailed + "','" +
 			errorCodeMissingContentType + "','" + errorCodeInvalidTargetURL + "','" + errorCodeRequestCreationFailed + "','" + errorCodeInternal + "')",
 		evidence: "r.error_code||': '||r.error_message"},
 }
@@ -292,7 +292,8 @@ td.detail{white-space:pre-wrap}col.http{width:64px}a{color:inherit}.fix{margin:8
 <p class="muted">{{with .Coverage}}<span class="url">{{.Root}}</span> · {{end}}Аудит {{.Run.ID}} · {{.Started}} · {{.Status}} · URL в аудиті: {{.Run.Total}}</p>
 {{with .Notice}}{{if eq .Kind "redirect_followed"}}<p class="note">Адреса <span class="url">{{.From}}</span> перенаправляє на <span class="url">{{.To}}</span>. Обхід виконано з кінцевої адреси.</p>{{end}}
 {{if eq .Kind "redirect_external"}}<p class="note"><strong>Перевірено лише редирект.</strong> <span class="url">{{.From}}</span> веде на інший сайт: <span class="url">{{.To}}</span>. Запустіть аудит кінцевої адреси.</p>{{end}}
-{{if eq .Kind "rate_limited"}}<p class="note"><strong>Обхід зупинено достроково:</strong> сервер обмежував запити. Список стосується лише перевірених сторінок.</p>{{end}}{{end}}
+{{if eq .Kind "rate_limited"}}<p class="note"><strong>Обхід зупинено достроково:</strong> сервер обмежував запити. Список стосується лише перевірених сторінок.</p>{{end}}
+{{if eq .Kind "unreachable"}}<p class="note"><strong>Обхід зупинено достроково:</strong> зник зв'язок із сайтом. Список стосується лише перевірених сторінок.</p>{{end}}{{end}}
 {{with .Coverage}}{{if .Partial}}<p class="note">Покриття неповне: HTTP перевірено для {{.Checked}} із {{.Known}} відомих URL. На неперевірених сторінках можуть бути інші проблеми.</p>{{end}}{{end}}
 <div class="totals">{{range .Totals}}<div class="{{.Key}}"><span class="label">{{.Label}} пріоритет</span><strong>{{.Issues}}</strong><span class="muted">типів проблем · випадків: {{.Pages}}</span></div>{{end}}</div>
 {{if .Groups}}<nav aria-label="Перелік проблем"><table><colgroup><col class="priority"><col><col class="count"></colgroup><thead><tr><th>Пріоритет</th><th>Проблема</th><th>URL</th></tr></thead><tbody>

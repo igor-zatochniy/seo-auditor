@@ -27,7 +27,7 @@ type auditDeleteBlock struct {
 func (b *auditDeleteBlock) Error() string { return b.Code }
 
 var (
-	errDeleteRunning    = &auditDeleteBlock{"audit_active", "Аудит ще виконується. Спочатку скасуйте його"}
+	errDeleteRunning    = &auditDeleteBlock{"audit_active", "Аудит ще виконується. Спочатку зупиніть його"}
 	errDeletePending    = &auditDeleteBlock{"audit_in_use", "Аудит зараз використовує незавершене порівняння або GEO-перевірка. Спробуйте після її завершення"}
 	errDeleteMonitoring = &auditDeleteBlock{"audit_monitored", "Це одна з двох останніх точок моніторингу: з нею порівнюється наступний плановий аудит. Її можна буде видалити після двох новіших планових аудитів"}
 	errDeleteCompetitor = &auditDeleteBlock{"audit_competitor", "Це аудит конкурента у GEO-порівнянні. Він звільниться після видалення основного аудиту"}

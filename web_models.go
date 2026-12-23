@@ -21,6 +21,11 @@ type webProgress struct {
 	Percentage float64          `json:"percentage"`
 	Notice     *siteNotice      `json:"notice,omitempty"`
 	Throttled  string           `json:"throttled_host,omitempty"`
+	Offline    string           `json:"offline_host,omitempty"`
+	// Темп і прогноз є лише для активного аудиту.
+	PagesPerMinute   float64 `json:"pages_per_minute,omitempty"`
+	Remaining        int64   `json:"remaining,omitempty"`
+	RemainingSeconds int64   `json:"remaining_seconds,omitempty"`
 }
 
 type reportField struct {

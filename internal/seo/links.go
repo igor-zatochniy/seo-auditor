@@ -52,6 +52,7 @@ func (p *pageParser) startLink(a tagAttributes) {
 	}
 	resolved.Host = authority
 	resolved.Fragment, resolved.RawFragment = "", ""
+	resolved.RawQuery = crawler.EncodeQuery(resolved.RawQuery)
 	if resolved.Path == "" {
 		resolved.Path = "/"
 	}

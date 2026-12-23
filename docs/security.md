@@ -53,7 +53,7 @@ docker compose run --rm --no-deps parser retention --keep-days 90 --max-runs 100
 
 Окремий аудит можна видалити й у web-інтерфейсі (`DELETE /api/audits/{id}`, той самий токен і same-origin перевірка). Правила захисту моніторингу, pending-порівнянь і competitor references спільні з retention, але вік аудиту не враховується, а failed/abandoned дозволено видаляти свідомо. HTML-архів саме цього аудиту видаляється разом із ним.
 
-Очищення raw snapshot URL йде порціями до 100 лише для non-resumable terminal runs; failed/abandoned зберігають джерела для resume. `pages_to_scan` є постійним набором цілей, не transient queue: його URL не стираються без рішення власника. URL активних розкладів потрібні для наступного аудиту, включно з query; PostgreSQL залишається довіреним сховищем. Для остаточного забування конкретного вимкненого розкладу:
+Очищення raw snapshot URL йде порціями до 100 лише для non-resumable terminal runs; failed/abandoned зберігають джерела для resume. Зупинений (canceled) аудит зберігає адреси лише незавершених сторінок, щонайбільше 30 днів або до `--keep-days` у retention; щоб стерти їх раніше, видаліть аудит. Так само зберігається черга адрес із параметрами `audit_site_variants`: після завершеного аудиту вона порожня. `pages_to_scan` є постійним набором цілей, не transient queue: його URL не стираються без рішення власника. URL активних розкладів потрібні для наступного аудиту, включно з query; PostgreSQL залишається довіреним сховищем. Для остаточного забування конкретного вимкненого розкладу:
 
 ```powershell
 docker compose run --rm --no-deps parser retention --forget-schedule SCHEDULE_UUID

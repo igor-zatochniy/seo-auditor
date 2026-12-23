@@ -319,7 +319,11 @@ func initializeSiteSitemaps(ctx context.Context, pool *pgxpool.Pool, cfg Config,
 			for _, raw := range urls[first:min(first+100, len(urls))] {
 				u, origin, err := normalizeSiteURL(raw, cfg.AllowPrivateTargets)
 				if err == nil && origin == site.Origin {
-					known = append(known, inventoryURL(cfg, u, 2, 0))
+					reason := int32(0)
+					if excludedURL(u, site.Exclude) {
+						reason = inventoryExcluded
+					}
+					known = append(known, inventoryURL(cfg, u, 2, reason))
 				}
 			}
 			if err := withDBMutationRetry(ctx, cfg, "capture_sitemap_inventory", func(qctx context.Context) error {
@@ -344,7 +348,7 @@ func initializeSiteSitemaps(ctx context.Context, pool *pgxpool.Pool, cfg Config,
 			if err != nil || origin != site.Origin {
 				continue
 			}
-			if seeds[normalized] {
+			if seeds[normalized] || excludedURL(normalized, site.Exclude) {
 				continue
 			}
 			if len(seeds) >= site.MaxPages {
@@ -417,13 +421,14 @@ func promoteSiteSitemapBatch(ctx context.Context, pool *pgxpool.Pool, cfg Config
 		if err != nil {
 			return err
 		}
-		batch := make([]siteCandidate, 0, max(1, min(cfg.Workers, 32)))
+		limit := min(max(4*cfg.Workers, 16), len(lookahead))
+		batch := make([]siteCandidate, 0, limit)
 		count = 0
 		for i, c := range lookahead {
 			count = i + 1
 			if !known[string(fingerprints[i])] {
 				batch = append(batch, c)
-				if len(batch) >= max(1, min(cfg.Workers, 32)) {
+				if len(batch) >= limit {
 					break
 				}
 			}
@@ -437,7 +442,7 @@ func promoteSiteSitemapBatch(ctx context.Context, pool *pgxpool.Pool, cfg Config
 			return err
 		}
 		if full {
-			if _, err = tx.Exec(qctx, `UPDATE audit_site_crawls s SET limit_reached=limit_reached OR EXISTS(SELECT 1 FROM audit_crawl_inventory i WHERE i.run_id=s.run_id AND ((i.sources&2)>0 OR i.url_shape->>'resource_hint' IS DISTINCT FROM 'true') AND NOT EXISTS(SELECT 1 FROM audit_site_nodes n WHERE n.run_id=i.run_id AND n.url_fingerprint=i.fingerprint)) WHERE s.run_id=$1`, cfg.RunID); err != nil {
+			if _, err = tx.Exec(qctx, `UPDATE audit_site_crawls s SET limit_reached=limit_reached OR EXISTS(SELECT 1 FROM audit_crawl_inventory i WHERE i.run_id=s.run_id AND (i.deferred&24)=0 AND ((i.sources&2)>0 OR i.url_shape->>'resource_hint' IS DISTINCT FROM 'true') AND NOT EXISTS(SELECT 1 FROM audit_site_nodes n WHERE n.run_id=i.run_id AND n.url_fingerprint=i.fingerprint)) WHERE s.run_id=$1`, cfg.RunID); err != nil {
 				return err
 			}
 		}
