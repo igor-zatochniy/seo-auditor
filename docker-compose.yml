@@ -18,7 +18,8 @@ services:
       start_period: 10s
     restart: unless-stopped
     mem_limit: 512m
-    cpus: 0.50
+    # 0 — без ліміту: режим CRAWL_SPEED=max використовує вільні ядра.
+    cpus: ${POSTGRES_CPUS:-0}
     security_opt:
       - no-new-privileges:true
     networks:
@@ -108,8 +109,9 @@ services:
       URL_BATCH_SIZE: ${URL_BATCH_SIZE:-100}
       MAX_HTML_BODY_BYTES: ${MAX_HTML_BODY_BYTES:-8388608}
       MAX_HTML_TOKEN_BYTES: ${MAX_HTML_TOKEN_BYTES:-5242880}
-      RATE_LIMIT_INTERVAL: ${RATE_LIMIT_INTERVAL:-500ms}
+      RATE_LIMIT_INTERVAL: ${RATE_LIMIT_INTERVAL:-250ms}
       MAX_CONCURRENT_PER_HOST: ${MAX_CONCURRENT_PER_HOST:-2}
+      CRAWL_SPEED: ${CRAWL_SPEED:-max}
       ROBOTS_CACHE_TTL: ${ROBOTS_CACHE_TTL:-1h}
       ALLOW_PRIVATE_TARGETS: "false"
       HTTP_MAX_RETRIES: ${HTTP_MAX_RETRIES:-2}
@@ -128,8 +130,9 @@ services:
     read_only: true
     volumes:
       - reports:/app/reports
-    mem_limit: 256m
-    cpus: 0.50
+    # Не менше 1g для 16 workers; за меншого ліміту parser сам зменшить їх кількість.
+    mem_limit: ${PARSER_MEMORY:-1g}
+    cpus: ${PARSER_CPUS:-0}
     user: "10001:10001"
     cap_drop:
       - ALL

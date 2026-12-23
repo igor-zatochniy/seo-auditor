@@ -116,7 +116,7 @@ func (s *webServer) handler() http.Handler {
 		writeWebJSON(w, 200, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("GET /api/schema", func(w http.ResponseWriter, r *http.Request) {
-		writeWebJSON(w, 200, map[string]any{"fields": reportFields, "max_urls": s.web.MaxURLs, "rendering_available": s.cfg.RenderBrowserURL != ""})
+		writeWebJSON(w, 200, map[string]any{"fields": reportFields, "max_urls": s.web.MaxURLs, "rendering_available": s.cfg.RenderBrowserURL != "", "crawl_speed": s.cfg.CrawlSpeed})
 	})
 	mux.HandleFunc("GET /api/audits", s.history)
 	mux.HandleFunc("POST /api/audits", s.submit)
@@ -136,6 +136,8 @@ func (s *webServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/audits/{id}/cancel", s.cancel)
 	mux.HandleFunc("POST /api/audits/{id}/resume", s.resume)
 	mux.HandleFunc("POST /api/audits/{id}/continue-redirect", s.continueFromRedirect)
+	mux.HandleFunc("GET /api/audits/{id}/deletion", s.auditDeletePreview)
+	mux.HandleFunc("DELETE /api/audits/{id}", s.deleteAudit)
 	mux.HandleFunc("GET /api/audits/{id}/export/{format}", s.export)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, 404, "not_found", "Endpoint не знайдено")
@@ -207,6 +209,9 @@ func (s *webServer) secure(next http.Handler) http.Handler {
 			}
 			if isGEOCorpusOperation(r) {
 				timeout = geoOperationTimeout
+			}
+			if isAuditDeletion(r) {
+				timeout = auditDeleteTimeout
 			}
 			if strings.HasSuffix(r.URL.Path, "/duplicates") {
 				timeout = 30 * time.Second

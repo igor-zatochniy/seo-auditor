@@ -64,6 +64,17 @@ var (
 	workerInstanceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 )
 
+const (
+	// CrawlSpeedMax розганяє обхід, доки сайт встигає відповідати.
+	CrawlSpeedMax = "max"
+	// CrawlSpeedCareful тримається меж WORKERS, MAX_CONCURRENT_PER_HOST і RATE_LIMIT_INTERVAL.
+	CrawlSpeedCareful = "careful"
+)
+
+func ValidCrawlSpeed(value string) bool {
+	return value == CrawlSpeedMax || value == CrawlSpeedCareful
+}
+
 type Config struct {
 	CrUXAPIKey                string
 	EgressGuardRequired       bool
@@ -104,11 +115,14 @@ type Config struct {
 	AllowPrivateTargets       bool
 	RateLimitInterval         time.Duration
 	MaxConcurrentPerHost      int
-	RobotsCacheTTL            time.Duration
-	HTTPMaxRetries            int
-	DBMaxRetries              int
-	RetryBaseDelay            time.Duration
-	RetryMaxDelay             time.Duration
+	CrawlSpeed                string
+	// AdaptiveConcurrency вмикає підбір темпу для одного запуску; не є змінною середовища.
+	AdaptiveConcurrency bool
+	RobotsCacheTTL      time.Duration
+	HTTPMaxRetries      int
+	DBMaxRetries        int
+	RetryBaseDelay      time.Duration
+	RetryMaxDelay       time.Duration
 }
 
 func Load() (Config, error) {
@@ -256,7 +270,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	rateLimitInterval, err := durationFromEnv("RATE_LIMIT_INTERVAL", 500*time.Millisecond)
+	rateLimitInterval, err := durationFromEnv("RATE_LIMIT_INTERVAL", 250*time.Millisecond)
 	if err != nil {
 		return Config{}, err
 	}
@@ -265,6 +279,13 @@ func Load() (Config, error) {
 	}
 	if rateLimitInterval >= robotsTotalTimeout {
 		return Config{}, fmt.Errorf("RATE_LIMIT_INTERVAL must be lower than ROBOTS_TOTAL_TIMEOUT")
+	}
+	crawlSpeed := strings.TrimSpace(os.Getenv("CRAWL_SPEED"))
+	if crawlSpeed == "" {
+		crawlSpeed = CrawlSpeedMax
+	}
+	if !ValidCrawlSpeed(crawlSpeed) {
+		return Config{}, fmt.Errorf("CRAWL_SPEED must be %s or %s", CrawlSpeedMax, CrawlSpeedCareful)
 	}
 	maxConcurrentPerHost, err := intFromEnv("MAX_CONCURRENT_PER_HOST", DefaultMaxConcurrentPerHost, 1, MaxPerHostConcurrency)
 	if err != nil {
@@ -384,6 +405,7 @@ func Load() (Config, error) {
 		AllowPrivateTargets:       allowPrivateTargets,
 		RateLimitInterval:         rateLimitInterval,
 		MaxConcurrentPerHost:      maxConcurrentPerHost,
+		CrawlSpeed:                crawlSpeed,
 		RobotsCacheTTL:            robotsCacheTTL,
 		HTTPMaxRetries:            httpMaxRetries,
 		DBMaxRetries:              dbMaxRetries,

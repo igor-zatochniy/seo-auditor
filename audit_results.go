@@ -204,6 +204,11 @@ func saveResults(ctx context.Context, dbPool *pgxpool.Pool, results <-chan Resul
 					defer func() {
 						_ = tx.Rollback(dbWriteCtx)
 					}()
+					// Не чекаємо диска на кожній сторінці: після збою втрачаються лише
+					// останні частки секунди, і resume перевірить ці сторінки знову.
+					if _, err := tx.Exec(dbWriteCtx, `SET LOCAL synchronous_commit TO OFF`); err != nil {
+						return err
+					}
 					if hook.before != nil {
 						if err := hook.before(dbWriteCtx, tx); err != nil {
 							return err

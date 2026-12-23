@@ -31,14 +31,20 @@ const (
 
 const (
 	// Сервер, що безперервно відповідає 429/503, не можна чекати нескінченно.
-	maxHostThrottleStrikes  = 8
+	maxHostThrottleStrikes  = 16
 	maxHostThrottleDuration = 10 * time.Minute
 	maxHostSlowInterval     = 10 * time.Second
-	maxHostPause            = time.Minute
-	hostRecoverySuccesses   = 5
+	// Коротка стеля паузи: довша проспала б початок нового вікна ліміту.
+	maxHostPauseFactor    = 15
+	hostRecoverySuccesses = 5
 	// Одна сторінка з типовими HTTP_MAX_RETRIES=2 дає до трьох відповідей.
 	maxPageUnavailableStrikes = 3
 	hostProbeSuccesses        = 30
+	hostStartConcurrency      = 4
+	// Менше відповідей між двома відмовами не дають надійної оцінки ліміту.
+	minHostEstimateSamples = 5
+	// Вищу межу перевіряємо після стількох сторінок без збоїв на кожен дозволений запит.
+	hostCeilingProbe = 25
 )
 
 // Змінна дозволяє тестам не чекати реальних пауз.
@@ -54,6 +60,18 @@ type hostPolicyManager struct {
 	maxEntries    int
 	maxRetryAfter time.Duration
 	pauseBase     time.Duration
+	// adaptive розганяє паралельність від hostStartConcurrency до maxConcurrent,
+	// доки host відповідає так само швидко, як на початку.
+	adaptive bool
+	// onPace отримує кожну зміну темпу під m.mu, тому не має блокуватися.
+	onPace func(host string, interval time.Duration, slowed bool)
+}
+
+type hostPaceKey struct{}
+
+// withHostPace дає web-інтерфейсу пояснити, чому обхід сповільнився.
+func withHostPace(ctx context.Context, observe func(host string, interval time.Duration, slowed bool)) context.Context {
+	return context.WithValue(ctx, hostPaceKey{}, observe)
 }
 
 // Адаптивні поля змінюються лише під hostPolicyManager.mu.
@@ -69,13 +87,29 @@ type hostPolicyState struct {
 	interval       time.Duration
 	steadyInterval time.Duration
 	strikes        int
+	slowed         bool
 	successes      int
 	throttledSince time.Time
+
+	// Для оцінки ліміту: коли почалася попередня відмова і скільки успіхів було потім.
+	served    int
+	lastStart time.Time
+	pace      time.Duration
+	// Для розгону: згладжений і найкращий час зайнятості слота.
+	held     time.Duration
+	bestHeld time.Duration
+	round    int
+	settled  bool
+	// ceiling — найбільша паралельність, яку host витримав без збоїв.
+	ceiling    int
+	calm       int
+	failStreak int
 }
 
 type hostLease struct {
 	manager *hostPolicyManager
 	state   *hostPolicyState
+	started time.Time
 	once    sync.Once
 }
 
@@ -128,6 +162,13 @@ func (m *hostPolicyManager) acquire(ctx context.Context, target *url.URL) (*host
 		return nil, err
 	}
 
+	lease.started = time.Now()
+	m.mu.Lock()
+	if gap := lease.started.Sub(state.lastStart); !state.lastStart.IsZero() && gap < maxHostSlowInterval {
+		state.pace += (gap - state.pace) / 5
+	}
+	state.lastStart = lease.started
+	m.mu.Unlock()
 	return lease, nil
 }
 
@@ -189,7 +230,8 @@ func (m *hostPolicyManager) getOrCreateStateLocked(key string) *hostPolicyState 
 
 	state := &hostPolicyState{
 		limiter:        rate.NewLimiter(rate.Every(m.interval), 1),
-		limit:          m.maxConcurrent,
+		limit:          m.startConcurrency(),
+		ceiling:        m.maxConcurrent,
 		changed:        make(chan struct{}),
 		interval:       m.interval,
 		steadyInterval: m.interval,
@@ -237,6 +279,83 @@ func (m *hostPolicyManager) waitForHostPause(ctx context.Context, interrupted <-
 	}
 }
 
+func (m *hostPolicyManager) startConcurrency() int {
+	if m.adaptive {
+		return min(hostStartConcurrency, m.maxConcurrent)
+	}
+	return m.maxConcurrent
+}
+
+// observeHeldLocked розганяє обхід, доки сторінки віддаються без затримки, і
+// зменшує паралельність, коли відповіді сповільнились: далі host лише стояв би в черзі.
+func (m *hostPolicyManager) observeHeldLocked(state *hostPolicyState, held time.Duration) {
+	if !m.adaptive || state.slowed || state.strikes > 0 {
+		return
+	}
+	if state.held == 0 {
+		state.held = held
+	}
+	state.held += (held - state.held) / 5
+	state.round++
+	if state.round < state.limit {
+		return
+	}
+	state.round = 0
+	if state.bestHeld == 0 || state.held < state.bestHeld {
+		state.bestHeld = state.held
+	}
+	switch {
+	case state.held > 3*state.bestHeld+300*time.Millisecond:
+		state.settled = true
+		state.limit = max(state.limit*3/4, min(2, m.maxConcurrent))
+	case state.interval > m.interval || state.limit >= state.ceiling || state.held > 2*state.bestHeld+200*time.Millisecond:
+		return
+	case state.settled:
+		state.limit++
+	default:
+		state.limit = min(state.limit+max(state.limit/2, 1), state.ceiling)
+	}
+	state.notifyLocked()
+}
+
+// observeFailure рахує поспіль таймаути й HTTP 5xx. Одна зламана сторінка темп
+// не змінює, а суцільна серія означає, що host перевантажено.
+func (m *hostPolicyManager) observeFailure(lease *hostLease) (concurrency int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state := lease.state
+	concurrency = state.inUse
+	if !m.adaptive {
+		return concurrency
+	}
+	state.failStreak++
+	if state.failStreak >= max(state.limit, hostStartConcurrency) {
+		state.failStreak = 0
+		m.lowerCeilingLocked(state, state.limit/2)
+	}
+	return concurrency
+}
+
+// observeTransient викликається, коли сторінка після збою відкрилася з повтору:
+// отже, host не витримав саме такої кількості одночасних запитів.
+func (m *hostPolicyManager) observeTransient(lease *hostLease, concurrency int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.adaptive && concurrency > 1 {
+		m.lowerCeilingLocked(lease.state, concurrency-1)
+	}
+}
+
+func (m *hostPolicyManager) lowerCeilingLocked(state *hostPolicyState, ceiling int) {
+	state.settled, state.round, state.calm = true, 0, 0
+	state.ceiling = max(min(state.ceiling, ceiling), 1)
+	state.limit = min(state.limit, state.ceiling)
+}
+
+func isOverloadStatus(statusCode int) bool {
+	return statusCode == http.StatusInternalServerError || statusCode == http.StatusBadGateway || statusCode == http.StatusGatewayTimeout
+}
+
 func isThrottlingStatus(statusCode int) bool {
 	return statusCode == http.StatusTooManyRequests || statusCode == http.StatusServiceUnavailable
 }
@@ -255,14 +374,18 @@ func (m *hostPolicyManager) observeResponse(target *url.URL, statusCode int, ret
 	defer m.mu.Unlock()
 	state := m.getOrCreateStateLocked(key)
 	state.lastUsed = now
+	if isOverloadStatus(statusCode) && m.adaptive {
+		return
+	}
 	if !isThrottlingStatus(statusCode) {
 		m.recoverLocked(key, state)
 		return
 	}
+	state.round = 0
 
 	if state.strikes == 0 {
-		state.throttledSince = now
-		state.steadyInterval = state.interval
+		state.steadyInterval = m.sustainableInterval(state, now)
+		state.throttledSince, state.served = now, 0
 	}
 	state.strikes++
 	state.successes = 0
@@ -275,7 +398,7 @@ func (m *hostPolicyManager) observeResponse(target *url.URL, statusCode int, ret
 		return
 	}
 	if state.steadyInterval == 0 {
-		state.steadyInterval = m.interval
+		state.steadyInterval = m.interval * 3 / 2
 	}
 	strike := state.strikes
 	if announced {
@@ -293,7 +416,22 @@ func (m *hostPolicyManager) observeResponse(target *url.URL, statusCode int, ret
 		state.retryUntil = deadline
 	}
 	state.limit = 1
-	m.setIntervalLocked(key, state, m.slowerInterval(state.interval*2))
+	// Відмови поспіль означають одну подію: сервер ще не скинув лічильник.
+	// Далі зростає лише пауза, інакше темп упав би у 8 разів замість двох.
+	if !state.slowed {
+		state.slowed = true
+		m.setIntervalLocked(key, state, m.slowerInterval(max(state.interval*2, state.pace*2, state.steadyInterval)))
+	}
+}
+
+// sustainableInterval оцінює дозволений темп. Між початками двох відмов host
+// прийняв стільки запитів, скільки дозволяє його ліміт, тому час на один
+// запит разом із вимушеною паузою і є потрібним інтервалом.
+func (m *hostPolicyManager) sustainableInterval(state *hostPolicyState, now time.Time) time.Duration {
+	if state.throttledSince.IsZero() || state.served < minHostEstimateSamples {
+		return max(state.interval, state.pace) * 3 / 2
+	}
+	return max(m.interval, now.Sub(state.throttledSince)/time.Duration(state.served)*21/20)
 }
 
 func (m *hostPolicyManager) slowerInterval(interval time.Duration) time.Duration {
@@ -301,25 +439,32 @@ func (m *hostPolicyManager) slowerInterval(interval time.Duration) time.Duration
 }
 
 func (m *hostPolicyManager) throttlePause(strike int) time.Duration {
-	delay := m.pauseBase
-	for i := 1; i < strike && delay < maxHostPause; i++ {
+	delay, longest := m.pauseBase, maxHostPauseFactor*m.pauseBase
+	for i := 1; i < strike && delay < longest; i++ {
 		delay *= 2
 	}
-	return min(delay, maxHostPause)
+	return min(delay, longest)
 }
 
 func (m *hostPolicyManager) recoverLocked(key string, state *hostPolicyState) {
 	state.strikes = 0
+	state.slowed = false
+	state.failStreak = 0
+	state.served++
+	if state.calm++; state.calm >= hostCeilingProbe*state.ceiling && state.ceiling < m.maxConcurrent {
+		state.ceiling++
+		state.calm = 0
+	}
 	if state.interval <= m.interval {
-		if state.limit != m.maxConcurrent {
-			state.limit = m.maxConcurrent
+		if start := min(m.startConcurrency(), state.ceiling); state.limit < start {
+			state.limit = start
 			state.notifyLocked()
 		}
 		return
 	}
 	state.successes++
 	// Темп, на якому сервер уже відмовляв, повторно пробуємо обережно.
-	cautious := max(m.interval, state.steadyInterval*3/2)
+	cautious := max(m.interval, state.steadyInterval)
 	switch {
 	case state.interval > cautious && state.successes >= hostRecoverySuccesses:
 		m.setIntervalLocked(key, state, max(cautious, state.interval/2))
@@ -329,6 +474,12 @@ func (m *hostPolicyManager) recoverLocked(key string, state *hostPolicyState) {
 		return
 	}
 	state.successes = 0
+	// Частоту вже обмежує інтервал: без другого запиту повільний сайт
+	// обходився б удвічі довше ще сотні сторінок після однієї відмови.
+	if state.limit < state.ceiling {
+		state.limit++
+		state.notifyLocked()
+	}
 }
 
 func (m *hostPolicyManager) setIntervalLocked(key string, state *hostPolicyState, interval time.Duration) {
@@ -338,6 +489,9 @@ func (m *hostPolicyManager) setIntervalLocked(key string, state *hostPolicyState
 	slog.Info("Темп запитів до host змінено", "host", key, "interval", interval.String(), "previous", state.interval.String(), "strikes", state.strikes)
 	state.interval = interval
 	state.limiter.SetLimit(rate.Every(interval))
+	if m.onPace != nil {
+		m.onPace(key, interval, interval > m.interval)
+	}
 }
 
 func hostPolicyKey(target *url.URL) (string, error) {
@@ -383,6 +537,9 @@ func retryAfterDeadline(value string, now time.Time, maximum time.Duration) (tim
 func (l *hostLease) release() {
 	l.once.Do(func() {
 		l.manager.mu.Lock()
+		if !l.started.IsZero() {
+			l.manager.observeHeldLocked(l.state, time.Since(l.started))
+		}
 		l.state.inUse--
 		l.state.notifyLocked()
 		l.manager.mu.Unlock()

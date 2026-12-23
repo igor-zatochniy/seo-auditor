@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -13,16 +15,20 @@ var errAuditBusy = errors.New("another audit is active")
 var errAuditNotResumable = errors.New("audit is not resumable")
 
 type AuditManager struct {
-	mu      sync.Mutex
-	root    context.Context
-	pool    *pgxpool.Pool
-	cfg     Config
-	active  string
-	cancel  context.CancelFunc
-	closed  bool
-	done    chan struct{}
-	execute func(context.Context, *pgxpool.Pool, Config, bool) int
-	publish func(context.Context, *pgxpool.Pool, Config, bool)
+	mu     sync.Mutex
+	root   context.Context
+	pool   *pgxpool.Pool
+	cfg    Config
+	active string
+	cancel context.CancelFunc
+	closed bool
+	done   chan struct{}
+	// throttled — сайт, через обмеження якого активний аудит іде повільніше.
+	throttled atomic.Pointer[string]
+	// deleting захищає від resume аудиту, який саме видаляється.
+	deleting map[string]bool
+	execute  func(context.Context, *pgxpool.Pool, Config, bool) int
+	publish  func(context.Context, *pgxpool.Pool, Config, bool)
 }
 
 func newAuditManager(ctx context.Context, pool *pgxpool.Pool, cfg Config) *AuditManager {
@@ -34,17 +40,22 @@ func (m *AuditManager) start(ctx context.Context, urls []string, resumeID string
 }
 
 func (m *AuditManager) startWithRendering(ctx context.Context, urls []string, resumeID string, renderJS bool, siteOptions ...siteCrawlOptions) (string, error) {
+	return m.startWithSpeed(ctx, urls, resumeID, renderJS, m.cfg.CrawlSpeed, siteOptions...)
+}
+
+func (m *AuditManager) startWithSpeed(ctx context.Context, urls []string, resumeID string, renderJS bool, speed string, siteOptions ...siteCrawlOptions) (string, error) {
 	ctx, cancelInit := context.WithCancel(ctx)
 	stopInit := context.AfterFunc(m.root, cancelInit)
 	defer stopInit()
 	defer cancelInit()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.root.Err() != nil || m.active != "" {
+	if m.closed || m.root.Err() != nil || m.active != "" || m.deleting[resumeID] {
 		return "", errAuditBusy
 	}
 	cfg := m.cfg
 	cfg.RenderJavaScript = renderJS
+	cfg.CrawlSpeed = speed
 	cfg.RunID = newWebRunID()
 	if resumeID != "" {
 		cfg.RunID = resumeID
@@ -80,7 +91,16 @@ func (m *AuditManager) startWithRendering(ctx context.Context, urls []string, re
 
 // Викликається лише під m.mu після успішного commit запуску та його цілей.
 func (m *AuditManager) launchLocked(cfg Config) {
+	cfg = withCrawlSpeed(cfg)
 	runCtx, cancel := context.WithCancel(m.root)
+	m.throttled.Store(nil)
+	runCtx = withHostPace(runCtx, func(host string, _ time.Duration, slowed bool) {
+		if slowed {
+			m.throttled.Store(&host)
+		} else if current := m.throttled.Load(); current != nil && *current == host {
+			m.throttled.Store(nil)
+		}
+	})
 	m.active, m.cancel, m.done = cfg.RunID, cancel, make(chan struct{})
 	go func() {
 		defer cancel()
@@ -94,6 +114,15 @@ func (m *AuditManager) launchLocked(cfg Config) {
 		m.active, m.cancel = "", nil
 		close(m.done)
 	}()
+}
+
+func (m *AuditManager) throttledHost(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if host := m.throttled.Load(); m.active == id && host != nil {
+		return *host
+	}
+	return ""
 }
 
 func (m *AuditManager) cancelRun(id string) bool {

@@ -15,7 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const maxThrottledRetries = 4
+const (
+	maxThrottledRetries = 10
+	// Остання спроба після паузи відрізняє перевантаження сайту від зламаної сторінки.
+	overloadRetryDelay = 1500 * time.Millisecond
+)
 
 type retryPolicy struct {
 	maxRetries     int
@@ -40,6 +44,7 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		maxRetries = t.policy.maxRetries
 	}
 
+	failedAt := 0
 	for attempt := 0; ; attempt++ {
 		var lease *hostLease
 		if t.policies != nil {
@@ -61,6 +66,15 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		if t.policies != nil && resp != nil {
 			t.policies.observeResponse(req.URL, resp.StatusCode, resp.Header.Get("Retry-After"))
 		}
+		overloaded := resp != nil && isOverloadStatus(resp.StatusCode) || requestErr != nil && req.Context().Err() == nil
+		if lease != nil {
+			switch {
+			case overloaded || resp != nil && resp.StatusCode == http.StatusServiceUnavailable:
+				failedAt = max(failedAt, t.policies.observeFailure(lease))
+			case resp != nil && !isThrottlingStatus(resp.StatusCode) && failedAt > 0:
+				t.policies.observeTransient(lease, failedAt)
+			}
+		}
 		retryable := shouldRetryHTTP(resp, requestErr) ||
 			isRetryableAttemptTimeout(requestErr, req.Context())
 		hostPaused := t.policies != nil && resp != nil && isThrottlingStatus(resp.StatusCode)
@@ -68,6 +82,11 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		if hostPaused && resp.StatusCode == http.StatusTooManyRequests && maxRetries > 0 && requestBudgetFrom(req.Context()) != nil {
 			// 429 описує темп обходу, а не сторінку: після паузи host варто повторити.
 			retryLimit += maxThrottledRetries
+		}
+		finalRetry := false
+		if t.policies != nil && t.policies.adaptive && maxRetries > 0 && (overloaded || hostPaused) && resp != nil && resp.StatusCode != http.StatusTooManyRequests {
+			retryLimit++
+			finalRetry = attempt == retryLimit-1
 		}
 		if !retryable || attempt >= retryLimit {
 			if requestErr != nil {
@@ -103,6 +122,9 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		releaseHostLease(lease)
 
 		delay := retryDelay(t.policy, attempt)
+		if finalRetry {
+			delay = max(delay, overloadRetryDelay)
+		}
 		// Паузу host уже враховує acquire; тут вона не повинна вичерпати бюджет URL.
 		if resp != nil && !hostPaused {
 			if deadline, ok := retryAfterDeadline(resp.Header.Get("Retry-After"), time.Now(), MaxRetryAfterDelay); ok {

@@ -29,6 +29,30 @@ type retentionSummary struct {
 	ForgottenSchedules int  `json:"forgotten_schedules"`
 }
 
+// Умови над audit_runs r спільні для retention і ручного видалення з web.
+const (
+	// Незавершене порівняння або GEO-робота ще читає цей аудит.
+	auditRunPendingWorkSQL = `(EXISTS (SELECT 1 FROM audit_schedule_runs s WHERE s.comparison_status='pending' AND (s.run_id=r.id OR s.baseline_run_id=r.id))
+ OR EXISTS (SELECT 1 FROM audit_adaptive_run_targets t JOIN audit_schedule_runs s ON s.run_id=t.run_id WHERE s.comparison_status='pending' AND t.baseline_run_id=r.id)
+ OR EXISTS (SELECT 1 FROM audit_rule_runs j WHERE j.run_id=r.id AND j.status='pending')
+ OR EXISTS (SELECT 1 FROM geo_profile_runs p WHERE p.status='pending' AND
+   (p.run_id=r.id OR p.baseline_report_id IN (SELECT id FROM geo_reports WHERE source_run_id=r.id)))
+ OR EXISTS (SELECT 1 FROM geo_competitor_sets s JOIN geo_reports g ON g.id=s.report_id
+   JOIN geo_competitor_jobs j ON j.set_id=s.id WHERE g.source_run_id=r.id AND j.status IN ('pending','scanning')))`
+	// Останні дві точки розкладу, правил і GEO-профілю та база адаптивного моніторингу.
+	auditRunMonitoringPointSQL = `(EXISTS (SELECT 1 FROM audit_adaptive_targets t WHERE t.baseline_run_id=r.id)
+ OR EXISTS (SELECT 1 FROM audit_rule_runs j WHERE j.run_id=r.id AND j.automatic AND r.id IN
+   (SELECT h.run_id FROM audit_rule_runs h WHERE h.schedule_id=j.schedule_id AND h.key_check=j.key_check AND h.status='done' AND h.automatic ORDER BY h.created_at DESC,h.run_id DESC LIMIT 2))
+ OR EXISTS (SELECT 1 FROM audit_schedule_runs s WHERE s.run_id=r.id AND r.id IN
+   (SELECT h.run_id FROM audit_schedule_runs h WHERE h.schedule_id=s.schedule_id AND h.key_check=s.key_check
+    AND h.comparison_status IN ('baseline','compared') ORDER BY h.scheduled_at DESC,h.run_id DESC LIMIT 2))
+ OR EXISTS (SELECT 1 FROM geo_profile_runs p WHERE p.run_id=r.id AND r.id IN
+   (SELECT h.run_id FROM geo_profile_runs h JOIN geo_reports g ON g.id=h.report_id WHERE h.profile_id=p.profile_id AND h.status='ready'
+    AND g.model=(SELECT model FROM geo_reports WHERE id=p.report_id) ORDER BY h.scheduled_at DESC,h.run_id DESC LIMIT 2)))`
+	// Аудит сайту конкурента всередині GEO-порівняння іншого аудиту.
+	auditRunCompetitorSQL = `EXISTS (SELECT 1 FROM geo_competitor_jobs j WHERE j.run_id=r.id)`
+)
+
 // Активні/відновлювані запуски, останні дві точки моніторингу й джерела
 // незавершеного порівняння не підлягають видаленню.
 const retentionCandidateSQL = `SELECT r.id::TEXT FROM audit_runs r
@@ -36,22 +60,9 @@ const retentionCandidateSQL = `SELECT r.id::TEXT FROM audit_runs r
  AND r.finished_at < $1
  AND r.id NOT IN (SELECT id FROM audit_runs WHERE status IN ('completed','completed_with_errors','canceled') ORDER BY finished_at DESC NULLS LAST,id DESC LIMIT 2)
  AND NOT EXISTS (SELECT 1 FROM audit_run_targets t WHERE t.run_id=r.id AND t.status IN ('pending','running','abandoned'))
- AND NOT EXISTS (SELECT 1 FROM audit_schedule_runs s WHERE s.comparison_status='pending' AND (s.run_id=r.id OR s.baseline_run_id=r.id))
- AND NOT EXISTS (SELECT 1 FROM audit_adaptive_targets t WHERE t.baseline_run_id=r.id)
- AND NOT EXISTS (SELECT 1 FROM audit_rule_runs j WHERE j.run_id=r.id AND (j.status='pending' OR j.automatic AND r.id IN
-   (SELECT h.run_id FROM audit_rule_runs h WHERE h.schedule_id=j.schedule_id AND h.key_check=j.key_check AND h.status='done' AND h.automatic ORDER BY h.created_at DESC,h.run_id DESC LIMIT 2)))
- AND NOT EXISTS (SELECT 1 FROM audit_adaptive_run_targets t JOIN audit_schedule_runs s ON s.run_id=t.run_id WHERE s.comparison_status='pending' AND t.baseline_run_id=r.id)
- AND NOT EXISTS (SELECT 1 FROM audit_schedule_runs s WHERE s.run_id=r.id AND r.id IN
-   (SELECT h.run_id FROM audit_schedule_runs h WHERE h.schedule_id=s.schedule_id AND h.key_check=s.key_check
-    AND h.comparison_status IN ('baseline','compared') ORDER BY h.scheduled_at DESC,h.run_id DESC LIMIT 2))
- AND NOT EXISTS (SELECT 1 FROM geo_profile_runs p WHERE p.status='pending' AND
-   (p.run_id=r.id OR p.baseline_report_id IN (SELECT id FROM geo_reports WHERE source_run_id=r.id)))
- AND NOT EXISTS (SELECT 1 FROM geo_profile_runs p WHERE p.run_id=r.id AND r.id IN
-   (SELECT h.run_id FROM geo_profile_runs h JOIN geo_reports g ON g.id=h.report_id WHERE h.profile_id=p.profile_id AND h.status='ready'
-    AND g.model=(SELECT model FROM geo_reports WHERE id=p.report_id) ORDER BY h.scheduled_at DESC,h.run_id DESC LIMIT 2))
- AND NOT EXISTS (SELECT 1 FROM geo_competitor_jobs j WHERE j.run_id=r.id)
- AND NOT EXISTS (SELECT 1 FROM geo_competitor_sets s JOIN geo_reports g ON g.id=s.report_id
-   JOIN geo_competitor_jobs j ON j.set_id=s.id WHERE g.source_run_id=r.id AND j.status IN ('pending','scanning'))
+ AND NOT ` + auditRunPendingWorkSQL + `
+ AND NOT ` + auditRunMonitoringPointSQL + `
+ AND NOT ` + auditRunCompetitorSQL + `
  ORDER BY r.finished_at,r.id LIMIT $2`
 
 func validateRetentionOptions(opts retentionOptions) error {
