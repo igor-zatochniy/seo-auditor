@@ -180,7 +180,7 @@ func parseSitemap(ctx context.Context, reader io.Reader, limit int, annotations 
 }
 
 func fetchSitemap(ctx context.Context, client, robotsClient *http.Client, cache *robotsPolicyCache, cfg Config, site *siteCrawl, raw string, limit int, annotations ...map[string]*international.Evidence) ([]string, bool, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, cfg.HTTPTotalTimeout)
+	ctx, cancel := withRequestBudget(ctx, cfg.HTTPTotalTimeout)
 	defer cancel()
 	for redirects := 0; redirects <= MaxRobotsRedirects; redirects++ {
 		normalized, origin, err := normalizeSiteURL(raw, cfg.AllowPrivateTargets)

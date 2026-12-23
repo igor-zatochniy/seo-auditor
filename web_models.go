@@ -19,6 +19,7 @@ type webProgress struct {
 	Run        webRun           `json:"run"`
 	Counts     map[string]int64 `json:"counts"`
 	Percentage float64          `json:"percentage"`
+	Notice     *siteNotice      `json:"notice,omitempty"`
 }
 
 type reportField struct {

@@ -26,6 +26,36 @@ try {
     $env:WEB_PORT = "8088"
     $override = Initialize-AuditorEnvironment -Directory $temp
     if ($override["WEB_PORT"] -ne "8088") { throw "Environment precedence differs from Compose." }
+
+    # Windows PowerShell 5.1 reads a script without BOM in the ANSI code page.
+    foreach ($script in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File) {
+        $bytes = [IO.File]::ReadAllBytes($script.FullName)
+        $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+        if (-not $hasBom -and @($bytes | Where-Object { $_ -gt 127 }).Count -gt 0) { throw "$($script.Name) needs a UTF-8 BOM for Windows PowerShell 5.1." }
+    }
+
+    & {
+        $dockerCalls = New-Object System.Collections.Generic.List[string]
+        $previousExitCode = $global:LASTEXITCODE
+        $previousRestart = $env:AUDITOR_RESTART
+        $env:AUDITOR_RESTART = $null
+        function docker {
+            $dockerCalls.Add(($args -join ' ') + '|' + $env:AUDITOR_RESTART + '|' + $env:AUDITOR_MODE)
+            $global:LASTEXITCODE = 0
+            if ($args[1] -eq 'up') { $global:LASTEXITCODE = 1 }
+        }
+        function Initialize-AuditorEnvironment { return @{ WEB_PORT = '8080'; WEB_ACCESS_TOKEN = 'test' } }
+        try {
+            $failed = $false
+            try { Start-Auditor } catch { $failed = $true }
+            if (-not $failed) { throw 'The launcher ignored a failed docker compose up.' }
+            if ($dockerCalls[$dockerCalls.Count - 1] -ne 'compose up -d --build --wait --wait-timeout 180|unless-stopped|serve') { throw 'Scheduled audits would not survive a reboot.' }
+            if ($env:AUDITOR_RESTART) { throw 'The launcher did not restore AUDITOR_RESTART.' }
+        } finally {
+            $global:LASTEXITCODE = $previousExitCode
+            $env:AUDITOR_RESTART = $previousRestart
+        }
+    }
     Write-Host "Windows web launcher tests passed."
 } finally {
     $env:WEB_ACCESS_TOKEN = $oldToken

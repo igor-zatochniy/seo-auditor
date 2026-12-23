@@ -47,6 +47,8 @@ const (
 	errorCodeResponseParseFailed    = "response_parse_failed"
 	errorCodeInvalidTargetURL       = "invalid_target_url"
 	errorCodeInternal               = "internal_error"
+	errorCodeStorageRejected        = "storage_rejected"
+	errorCodeRateLimited            = "rate_limited"
 )
 
 func main() {
@@ -126,6 +128,13 @@ func run() (exitCode int) {
 		"max_html_body_bytes",
 		cfg.MaxHTMLBodyBytes,
 	)
+
+	if cfg.EgressGuardRequired {
+		if err := waitForEgressGuard(signalCtx, probeEgressGuard, egressGuardTimeout, egressProbeInterval); err != nil {
+			slog.Error("Мережевий захист не активний; запуск зупинено до будь-яких запитів", "error", err)
+			return exitFatal
+		}
+	}
 
 	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
@@ -257,6 +266,11 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 			}
 		}
 
+		if site != nil && errors.Is(context.Cause(workCtx), errHostThrottled) {
+			if err := markSiteThrottled(finalizationCtx, dbPool, cfg); err != nil {
+				logger.Error("Не вдалося зберегти причину зупинки обходу", "error", sanitizeError(err))
+			}
+		}
 		terminalErr := persistAuditRunTerminalState(
 			finalizationCtx,
 			dbPool,
@@ -370,8 +384,9 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	}
 	robotsCache := newRobotsPolicyCache(cfg.RobotsCacheTTL, DefaultRobotsCacheMaxEntries)
 
+	prefetch := &pagePrefetch{base: pageRetryingTransport}
 	pageHTTPClient := &http.Client{
-		Transport: pageRetryingTransport,
+		Transport: prefetch,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -380,6 +395,14 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	defer pageCustomTransport.CloseIdleConnections()
 	defer robotsCustomTransport.CloseIdleConnections()
 	if site != nil {
+		if err := followSiteRoot(workCtx, dbPool, cfg, site, pageHTTPClient, robotsHTTPClient, robotsCache, prefetch); err != nil {
+			logger.Error("Не вдалося перевірити стартовий URL", "error", sanitizeError(err))
+			if signalCtx.Err() != nil {
+				runCompletion.Status = auditRunStatusCanceled
+				return exitCanceled
+			}
+			return exitFatal
+		}
 		if err := initializeSiteSitemaps(workCtx, dbPool, cfg, site, pageHTTPClient, robotsHTTPClient, robotsCache); err != nil {
 			logger.Error("Не вдалося завершити discovery sitemap", "error", sanitizeError(err))
 			if signalCtx.Err() != nil {

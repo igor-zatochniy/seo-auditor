@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+const maxThrottledRetries = 4
+
 type retryPolicy struct {
 	maxRetries     int
 	attemptTimeout time.Duration
@@ -57,11 +59,17 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 		resp, requestErr := base.RoundTrip(attemptRequest)
 		if t.policies != nil && resp != nil {
-			t.policies.observeRetryAfter(req.URL, resp.StatusCode, resp.Header.Get("Retry-After"))
+			t.policies.observeResponse(req.URL, resp.StatusCode, resp.Header.Get("Retry-After"))
 		}
 		retryable := shouldRetryHTTP(resp, requestErr) ||
-			isRetryableAttemptTimeout(requestErr, req.Context(), attemptCtx)
-		if !retryable || attempt >= maxRetries {
+			isRetryableAttemptTimeout(requestErr, req.Context())
+		hostPaused := t.policies != nil && resp != nil && isThrottlingStatus(resp.StatusCode)
+		retryLimit := maxRetries
+		if hostPaused && resp.StatusCode == http.StatusTooManyRequests && maxRetries > 0 && requestBudgetFrom(req.Context()) != nil {
+			// 429 описує темп обходу, а не сторінку: після паузи host варто повторити.
+			retryLimit += maxThrottledRetries
+		}
+		if !retryable || attempt >= retryLimit {
 			if requestErr != nil {
 				if resp != nil && resp.Body != nil {
 					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
@@ -95,7 +103,8 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		releaseHostLease(lease)
 
 		delay := retryDelay(t.policy, attempt)
-		if resp != nil {
+		// Паузу host уже враховує acquire; тут вона не повинна вичерпати бюджет URL.
+		if resp != nil && !hostPaused {
 			if deadline, ok := retryAfterDeadline(resp.Header.Get("Retry-After"), time.Now(), MaxRetryAfterDelay); ok {
 				retryAfterDelay := time.Until(deadline)
 				if retryAfterDelay > delay {
@@ -147,11 +156,11 @@ func attemptContext(parent context.Context, timeout time.Duration) (context.Cont
 	return context.WithTimeout(parent, timeout)
 }
 
-func isRetryableAttemptTimeout(err error, totalCtx context.Context, attemptCtx context.Context) bool {
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	return errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && totalCtx.Err() == nil
+func isRetryableAttemptTimeout(err error, totalCtx context.Context) bool {
+	// ResponseHeaderTimeout транспорту дорівнює attempt timeout і може спрацювати
+	// першим, коли attempt context ще не завершився. Для повтору важливо лише,
+	// що загальний бюджет запиту не вичерпано.
+	return errors.Is(err, context.DeadlineExceeded) && totalCtx.Err() == nil
 }
 
 func isIdempotentRequest(req *http.Request) bool {
