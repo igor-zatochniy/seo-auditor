@@ -12,6 +12,8 @@ import (
 
 	"github.com/igor-zatochniy/seo-auditor/internal/geo"
 	"github.com/jackc/pgx/v5"
+
+	appconfig "github.com/igor-zatochniy/seo-auditor/internal/config"
 )
 
 type competitorInput struct {
@@ -212,6 +214,8 @@ func (m *AuditManager) startCompetitor(ctx context.Context) (string, error) {
 	if err = tx.Commit(ctx); err != nil {
 		return "", err
 	}
+	// Чужий сайт обходимо в налаштованих межах, без розгону.
+	cfg.CrawlSpeed = appconfig.CrawlSpeedCareful
 	m.launchLocked(cfg)
 	return cfg.RunID, nil
 }

@@ -24,11 +24,11 @@
   const metricStatusKeys = new Set(["title_status", "description_status", "description_mobile_status"]);
   metricStatusKeys.add("googlebot_2mb_status");
   const metricBadge = value => el("span", text(value), "badge " + (["Recommended","Safe","OK"].includes(value) ? "success" : ["Borderline","May truncate","Unknown (incomplete HTML)"].includes(value) ? "warning" : ["High truncation risk","Likely truncate","Missing","Googlebot cutoff risk"].includes(value) ? "error" : ""));
-  async function api(path, body, token) {
+  async function api(path, body, token, method = body === undefined ? "GET" : "POST") {
     const headers = {"X-SEO-Auditor-Request":"1"};
-    if(body !== undefined) headers["Content-Type"] = "application/json";
+    if(method !== "GET") headers["Content-Type"] = "application/json";
     if(token) headers.Authorization = "Bearer " + token;
-    const response = await fetch(path, {method: body === undefined ? "GET" : "POST", headers, credentials:"same-origin",body:body === undefined ? undefined : JSON.stringify(body)});
+    const response = await fetch(path, {method, headers, credentials:"same-origin",body:body === undefined ? undefined : JSON.stringify(body)});
     const data = await response.json();
     if(!response.ok) throw new Error(data.error?.message || "Запит не виконано");
     return data;
@@ -45,10 +45,39 @@
         if(label === "Початок") cell.append(el("small",elapsed(run.started_at,run.finished_at)));
         link.append(cell);
       }
-      link.title = "Тривалість: "+elapsed(run.started_at,run.finished_at); link.append(el("span","→")); list.append(link);
+      link.title = "Тривалість: "+elapsed(run.started_at,run.finished_at); link.append(el("span","→"));
+      const item = el("div",null,"history-item"), remove = el("button","Видалити","danger history-delete"); remove.type = "button";
+      remove.disabled = !deletable(run); remove.title = remove.disabled ? "Спочатку скасуйте аудит" : "Видалити аудит";
+      remove.setAttribute("aria-label",`Видалити аудит ${run.id.slice(0,8)} від ${formatDate(run.started_at)}`);
+      remove.onclick = safely(()=>askDelete(run)); item.append(link,remove); list.append(item);
     }
     if(!data.runs.length) list.append(el("div","Аудитів ще немає","empty"));
     $("history-next").hidden = !historyNext;
+  }
+  // Після аварії запуск лишається running, але вже придатний до відновлення.
+  const deletable = run => run.status !== "running" || run.resumable;
+  let deleteRun = null;
+  async function askDelete(run) {
+    deleteRun = run; $("delete-status").textContent = ""; $("delete-confirm").disabled = true; $("delete-confirm").textContent = "Видалити назавжди";
+    $("delete-summary").textContent = `Аудит ${run.id.slice(0,8)} від ${formatDate(run.started_at)}, URL: ${run.total}.`;
+    $("delete-details").textContent = "Перевіряємо пов’язані дані…"; $("delete-dialog").showModal();
+    try {
+      const info = await api(`/api/audits/${run.id}/deletion`);
+      if(deleteRun !== run) return;
+      if(!info.allowed) { $("delete-details").textContent = info.reason; return; }
+      const extra = [info.geo_reports ? `GEO-звіти (${info.geo_reports}) разом із відповідями та порівняннями конкурентів` : "", info.search_imports ? `імпорти Google Search Console (${info.search_imports})` : "", info.scheduled ? "запис в історії моніторингу" : ""].filter(Boolean);
+      $("delete-details").textContent = "Буде видалено всі сторінки, посилання й звіт цього аудиту" + (extra.length ? ", а також " + extra.join(", ") : "") + ". Відновити їх неможливо. Інші аудити не зміняться.";
+      $("delete-confirm").disabled = false;
+    } catch(error) { if(deleteRun === run) { $("delete-details").textContent = ""; $("delete-status").textContent = error.message; } }
+  }
+  async function confirmDelete() {
+    const run = deleteRun; $("delete-confirm").disabled = true; $("delete-confirm").textContent = "Видалення…"; $("delete-status").textContent = "";
+    try {
+      await api(`/api/audits/${run.id}`, undefined, undefined, "DELETE");
+      if(runID) { location.assign("/audits"); return; }
+      $("delete-dialog").close(); await loadHistory();
+      if(historyCursor && !$("history-list").querySelector(".history-item")) { historyCursor = ""; await loadHistory(); }
+    } catch(error) { $("delete-status").textContent = error.message; $("delete-confirm").textContent = "Видалити назавжди"; $("delete-confirm").disabled = false; }
   }
   function countURLs() {
     const lines = $("urls").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean); const set = new Set(); let duplicates=0,invalid=0;
@@ -61,6 +90,7 @@
     const body=site?{mode:"site",site:{root_url:$("root-url").value,max_pages:Number($("max-pages").value),max_depth:Number($("max-depth").value),use_sitemaps:$("use-sitemaps").checked}}:{urls:$("urls").value};
 	if(site)body.site.discover_rendered_links=$("render-javascript").checked&&$("discover-rendered").checked;
 	body.render_javascript=$("render-javascript").checked;
+	body.speed=document.querySelector('input[name="speed"]:checked').value;
     try { const run = await api("/api/audits",body); $("urls").value=""; location.assign("/audits/"+run.id); }
     catch(error) { notice(error.message); $("submit").disabled=false; }
   }
@@ -75,6 +105,7 @@
     const texts={
       redirect_followed:()=>`Адреса ${info.from} перенаправляє на ${info.to}. Це той самий сайт, тому обхід виконано з кінцевої адреси.`,
       redirect_external:()=>`Стартова адреса ${info.from} перенаправляє${info.http?" (HTTP "+info.http+")":""} на інший сайт: ${info.to}. Перевірено лише редирект, сторінки кінцевого сайту не обходились.`,
+      throttled:()=>`Сайт ${info.host} відповідає «забагато запитів» (HTTP 429/503), тому аудит іде повільніше. Це обмеження самого сайту: за швидшого темпу замість сторінок були б помилки.`,
       rate_limited:()=>"Сервер стабільно обмежує запити (HTTP 429/503). Обхід зупинено, щоб не записати хибні помилки. Відновіть аудит пізніше: уже перевірені сторінки збережено."
     };
     const known=Boolean(info&&texts[info.kind]);
@@ -108,10 +139,10 @@
       $("run-progress").value=p.percentage; $("percentage").textContent=Math.round(p.percentage)+"%";
       $("target-states").replaceChildren();
       for(const [status,n] of Object.entries(p.counts)){ const span=el("span",labels[status]+" "); span.append(el("strong",n)); $("target-states").append(span); }
-      $("cancel").hidden=run.status!=="running"; $("resume").hidden=!run.resumable;
+      $("cancel").hidden=run.status!=="running"; $("resume").hidden=!run.resumable; $("delete").hidden=!deletable(run); $("delete").onclick=safely(()=>askDelete(run));
       for(const format of ["issues-html","issues-csv","html","csv"]) { $(format+"-export").setAttribute("aria-disabled",String(run.status==="running")); }
       if(refreshCount++%10===0 || lastStatus!==run.status) { await analytics(); await results(); if(run.mode==="site") await graph(); }
-      lastStatus=run.status; renderSummary(p,analyticsData); renderNotice(run.status==="running"?null:p.notice);
+      lastStatus=run.status; renderSummary(p,analyticsData); renderNotice(run.status!=="running"?p.notice:p.throttled_host?{kind:"throttled",host:p.throttled_host}:null);
       if(run.status==="running") pollTimer=setTimeout(progress,1000);
     } catch(error) { notice(error.message); pollTimer=setTimeout(progress,3000); }
   }
@@ -197,6 +228,7 @@
     if(token) { window.history.replaceState(null,"",location.pathname+location.search); await api("/api/session",{},token); }
     const schema=await api("/api/schema"); fields=schema.fields;
 	$("render-javascript").disabled=!schema.rendering_available;
+	for(const input of document.querySelectorAll('input[name="speed"]')) input.checked=input.value===schema.crawl_speed;
 	$("render-availability").textContent=schema.rendering_available?"":"Chromium не налаштовано";
 	const discoveryControl=()=>{const site=document.querySelector('input[name="mode"]:checked').value==="site";$("discover-rendered").disabled=!site||!$("render-javascript").checked;};
 	$("render-javascript").onchange=discoveryControl;
@@ -217,6 +249,7 @@
     });
     $("history-refresh").onclick=safely(()=>{historyCursor="";return loadHistory();}); $("history-next").onclick=safely(()=>{historyCursor=historyNext;return loadHistory();});
     document.querySelectorAll("[data-close]").forEach(button=>button.onclick=()=>$(button.dataset.close).close());
+    $("delete-confirm").onclick=safely(confirmDelete);
     if(!runID) { await loadHistory(); return; }
     for(const format of ["issues-html","issues-csv","html","csv"]) $(format+"-export").href=`/api/audits/${runID}/export/${format}`;
     for(const view of ["overview","pages","graph","international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"]) $("tab-"+view).onclick=()=>{for(const name of ["overview","pages","graph","international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"]) { $(name).hidden=name!==view; $("tab-"+name).setAttribute("aria-selected",String(name===view)); } if(["international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"].includes(view)) document.dispatchEvent(new Event("seo:"+view+"-open")); };

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+
+	appconfig "github.com/igor-zatochniy/seo-auditor/internal/config"
 )
 
 func decodeWebJSON(w http.ResponseWriter, r *http.Request, limit int64, dest any) bool {
@@ -64,8 +66,15 @@ func (s *webServer) submit(w http.ResponseWriter, r *http.Request) {
 		Mode             string            `json:"mode"`
 		Site             *siteCrawlOptions `json:"site"`
 		RenderJavaScript bool              `json:"render_javascript"`
+		Speed            string            `json:"speed"`
 	}
 	if !decodeWebJSON(w, r, min(int64(s.web.MaxURLs)*4096+1024, 8<<20), &body) {
+		return
+	}
+	if body.Speed == "" {
+		body.Speed = s.cfg.CrawlSpeed
+	} else if !appconfig.ValidCrawlSpeed(body.Speed) {
+		writeWebError(w, 400, "invalid_speed", "Швидкість: max або careful")
 		return
 	}
 	renderConfig := s.cfg
@@ -87,7 +96,7 @@ func (s *webServer) submit(w http.ResponseWriter, r *http.Request) {
 			writeWebError(w, 400, "invalid_site", err.Error())
 			return
 		}
-		id, err := s.manager.startWithRendering(r.Context(), nil, "", body.RenderJavaScript, *body.Site)
+		id, err := s.manager.startWithSpeed(r.Context(), nil, "", body.RenderJavaScript, body.Speed, *body.Site)
 		if err != nil {
 			handleStartError(w, err)
 			return
@@ -105,7 +114,7 @@ func (s *webServer) submit(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, 400, "invalid_urls", err.Error())
 		return
 	}
-	id, err := s.manager.startWithRendering(r.Context(), urls, "", body.RenderJavaScript)
+	id, err := s.manager.startWithSpeed(r.Context(), urls, "", body.RenderJavaScript, body.Speed)
 	if err != nil {
 		handleStartError(w, err)
 		return
@@ -160,6 +169,9 @@ func (s *webServer) progress(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		webDBError(w, err)
 		return
+	}
+	if s.manager != nil && p.Run.Status == auditRunStatusRunning {
+		p.Throttled = s.manager.throttledHost(id)
 	}
 	writeWebJSON(w, 200, p)
 }

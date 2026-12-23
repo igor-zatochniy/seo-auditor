@@ -92,17 +92,32 @@ func TestHostPolicyAdaptsToThrottlingAndRecovers(t *testing.T) {
 		t.Fatalf("429 did not slow the host down: %+v", s)
 	}
 	manager.observeResponse(target, http.StatusTooManyRequests, "30")
-	if s := state(); s.interval != 2*time.Second || time.Until(s.retryUntil) < 25*time.Second {
+	if s := state(); s.interval != time.Second || time.Until(s.retryUntil) < 25*time.Second {
 		t.Fatalf("Retry-After was not applied: %+v", s)
+	}
+	// Відмови поспіль — одна подія: інтервал зростає раз, далі лише пауза.
+	for range 5 {
+		manager.observeResponse(target, http.StatusTooManyRequests, "")
+	}
+	if s := state(); s.interval != time.Second {
+		t.Fatalf("one refusal episode slowed the host repeatedly: %+v", s)
+	}
+	// Одна відмова не залишає повільний сайт з одним запитом на сотні сторінок.
+	for range hostRecoverySuccesses {
+		manager.observeResponse(target, http.StatusOK, "")
+	}
+	if s := state(); s.limit != 2 {
+		t.Fatalf("concurrency did not recover: %+v", s)
 	}
 	for range 20 {
 		manager.observeResponse(target, http.StatusTooManyRequests, "")
+		manager.observeResponse(target, http.StatusOK, "")
 	}
 	if s := state(); s.interval != maxHostSlowInterval {
 		t.Fatalf("interval = %s, want bounded %s", s.interval, maxHostSlowInterval)
 	}
 	previous := state().interval
-	for range 300 {
+	for range 1200 {
 		manager.observeResponse(target, http.StatusOK, "")
 		if s := state(); s.interval > previous {
 			t.Fatal("recovery increased the interval")

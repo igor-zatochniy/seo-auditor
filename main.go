@@ -142,7 +142,8 @@ func run() (exitCode int) {
 		return exitFatal
 	}
 
-	poolConfig.MaxConns = int32(cfg.Workers + 2)
+	raiseMemoryLimit(cfg)
+	poolConfig.MaxConns = int32(withCrawlSpeed(cfg).Workers + 2)
 	if mode == "serve" {
 		poolConfig.MaxConns += 4
 	}
@@ -307,7 +308,9 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 		return exitFatal
 	}
 	if site != nil {
-		cfg.Workers = min(cfg.Workers, 4)
+		if !cfg.AdaptiveConcurrency {
+			cfg.Workers = min(cfg.Workers, 4)
+		}
 		cfg.DiscoverRenderedLinks = site.DiscoverRendered
 	}
 	targetSnapshot, err := captureAuditRunTargets(workCtx, dbPool, cfg)
@@ -362,6 +365,8 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 		DefaultHostStateCacheSize,
 		MaxRetryAfterDelay,
 	)
+	hostPolicies.adaptive = cfg.AdaptiveConcurrency
+	hostPolicies.onPace, _ = signalCtx.Value(hostPaceKey{}).(func(string, time.Duration, bool))
 	pageRetryingTransport := &retryRoundTripper{
 		base:     pageCustomTransport,
 		policies: hostPolicies,
