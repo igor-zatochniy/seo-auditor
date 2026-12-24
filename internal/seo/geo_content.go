@@ -41,6 +41,8 @@ func (g *geoCollector) startContent(name []byte, attrs tagAttributes) {
 	tag := string(name)
 	if geoClosesParagraph(tag) || tag == "br" {
 		g.signatureBoundary()
+	} else if softTextBoundary(tag) {
+		g.pageText.Boundary()
 	}
 	// HTML дозволяє пропускати </p>; новий блок завершує попередній абзац.
 	if geoClosesParagraph(tag) {
@@ -121,6 +123,8 @@ func (g *geoCollector) endContent(name []byte) {
 	}
 	if geoClosesParagraph(string(name)) {
 		g.signatureBoundary()
+	} else if softTextBoundary(string(name)) {
+		g.pageText.Boundary()
 	}
 	for i := len(g.stack) - 1; i >= 0; i-- {
 		if g.stack[i].name != string(name) {
@@ -146,7 +150,18 @@ func (g *geoCollector) endContent(name []byte) {
 	}
 }
 
+// Пункти меню та комірки таблиць порівнюються окремо: інакше одна зміна в
+// довгому списку ховала б решту спільного для сайту тексту.
+func softTextBoundary(tag string) bool {
+	switch tag {
+	case "li", "td", "th", "tr", "dt", "dd", "option", "button", "label", "figcaption", "summary", "details":
+		return true
+	}
+	return false
+}
+
 func (g *geoCollector) signatureBoundary() {
+	g.pageText.Boundary()
 	for i := range g.regions {
 		if g.regionActive(i) {
 			g.regions[i].signature.Boundary()

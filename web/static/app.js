@@ -1,8 +1,8 @@
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
-  const labels = {running:"Виконується",pending:"Очікує",completed:"Завершено",completed_with_errors:"З помилками",failed:"Помилка",canceled:"Скасовано",abandoned:"Перервано",redirect:"Редирект",blocked_by_robots:"Robots blocked"};
-  const defaults = ["safe_url","status_code","scan_status","title","title_width_px","title_status","description","description_width_px","description_status","description_mobile_status","h1","canonical_url","meta_robots","links_count","images_missing_alt","word_count","duration_ms"];
+  const labels = {running:"Виконується",pending:"Очікує",completed:"Завершено",completed_with_errors:"З помилками",failed:"Помилка",canceled:"Скасовано",abandoned:"Перервано",redirect:"Редирект",blocked_by_robots:"Robots blocked",file:"Файл"};
+  const defaults = ["safe_url","status_code","scan_status","title","title_width_px","title_status","description","description_width_px","description_status","description_mobile_status","h1","canonical_url","meta_robots","links_count","images_missing_alt","word_count","own_words","response_ms"];
   const filters = {all:"Усі сторінки",errors:"Помилки", "4xx":"HTTP 4xx", "5xx":"HTTP 5xx",redirects:"Редиректи",robots_blocked:"Robots blocked",title_missing:"Title відсутній",title_recommended:"Title: Recommended",title_borderline:"Title: Borderline",title_high_risk:"Title: High truncation risk",description_missing:"Description відсутній",description_mobile_risk:"Description: Mobile risk",description_desktop_risk:"Description: Desktop risk",h1_missing:"H1 відсутній",h1_multiple:"Декілька H1",canonical_missing:"Canonical відсутній",canonical_other:"Non-self canonical",noindex:"Noindex / none",images_alt:"Зображення без alt",json_ld_absent:"JSON-LD відсутній",viewport_absent:"Viewport відсутній",truncated:"Обрізані метадані"};
   const runID = location.pathname.match(/^\/audits\/([a-f0-9-]{36})$/i)?.[1];
   defaults.push("html_raw_bytes", "googlebot_2mb_status");
@@ -16,15 +16,16 @@
   let fields = [], columns = defaults.slice(), rows = [], cursors = [""], next = "", historyNext = "", historyCursor = "", pollTimer, refreshCount = 0, lastStatus = "", resultRequest = 0;
   const notice = message => { $("notice").textContent = message; $("notice").hidden = !message; };
   const text = value => value == null || value === "" ? "—" : typeof value === "boolean" ? (value ? "Так" : "Ні") : typeof value === "object" ? "Докладніше у звіті сторінки" : String(value);
-	const htmlFields = new Set("title title_char_count title_width_px title_status description description_char_count description_width_px description_status description_mobile_status serp_width_model serp_width_approximate h1 h1_count h2_to_h6_status canonical_url is_self_canonical meta_robots og_title og_description og_image twitter_card internal_links_count external_links_count links_count total_images images_missing_alt has_json_ld structured_data has_viewport word_count".split(" "));
+	const htmlFields = new Set("title title_char_count title_width_px title_status description description_char_count description_width_px description_status description_mobile_status serp_width_model serp_width_approximate h1 h1_count h2_to_h6_status canonical_url is_self_canonical meta_robots og_title og_description og_image twitter_card internal_links_count external_links_count links_count total_images images_empty_alt own_words microdata rdfa images_missing_alt has_json_ld structured_data has_viewport word_count".split(" "));
 	const fieldText = (record, key) => record.html_parsed === false && htmlFields.has(key) || key === "robots_allowed" && record[key] == null ? "Не перевірено" : key === "soft_404_status" ? ({possible:"Можливий soft 404 — перевірте вручну",not_detected:"Сигнал не виявлено",not_checked:"Не перевірено"}[record[key]] || text(record[key])) : key === "crawl_depth" && record[key] != null && record.crawl_depth_provisional ? `${record[key]} · попередня оцінка` : text(record[key]);
+	Object.assign(filters, {title_short:"Title: Too Short",thin_content:"Мало власного тексту",images_empty_alt:"Порожній alt",canonical_conflict:"Canonical: HTML і заголовок різні",slow_response:"Повільна відповідь сервера",files:"Файли, не HTML"});
 	Object.assign(filters, {possible_soft_404:"Можливий soft 404",unchecked_internal:"Є неперевірені внутрішні цілі"});
   const el = (tag, value, cls) => { const node = document.createElement(tag); if(value != null) node.textContent = value; if(cls) node.className = cls; return node; };
   const statusText = run => run.status === "canceled" && run.resumable ? "Зупинено" : labels[run.status] || run.status;
   const statusBadge = (status, label) => el("span", label || labels[status] || status, "badge " + (status === "completed" ? "success" : status === "failed" ? "error" : ["redirect","blocked_by_robots","completed_with_errors","abandoned"].includes(status) ? "warning" : ""));
   const metricStatusKeys = new Set(["title_status", "description_status", "description_mobile_status"]);
   metricStatusKeys.add("googlebot_2mb_status");
-  const metricBadge = value => el("span", text(value), "badge " + (["Recommended","Safe","OK"].includes(value) ? "success" : ["Borderline","May truncate","Unknown (incomplete HTML)"].includes(value) ? "warning" : ["High truncation risk","Likely truncate","Missing","Googlebot cutoff risk"].includes(value) ? "error" : ""));
+  const metricBadge = value => el("span", text(value), "badge " + (["Recommended","Safe","OK"].includes(value) ? "success" : ["Too Short","Borderline","May truncate","Unknown (incomplete HTML)"].includes(value) ? "warning" : ["High truncation risk","Likely truncate","Missing","Googlebot cutoff risk"].includes(value) ? "error" : ""));
   async function api(path, body, token, method = body === undefined ? "GET" : "POST") {
     const headers = {"X-SEO-Auditor-Request":"1"};
     if(method !== "GET") headers["Content-Type"] = "application/json";
@@ -89,7 +90,7 @@
   async function submit(event) {
     event.preventDefault(); notice(""); $("submit").disabled=true;
     const site=document.querySelector('input[name="mode"]:checked').value==="site";
-    const body=site?{mode:"site",site:{root_url:$("root-url").value,max_pages:Number($("max-pages").value),max_depth:Number($("max-depth").value),use_sitemaps:$("use-sitemaps").checked,exclude:$("exclude").value.split(",").map(s=>s.trim()).filter(Boolean),skip_variants:$("skip-variants").checked}}:{urls:$("urls").value};
+    const body=site?{mode:"site",site:{root_url:$("root-url").value,max_pages:Number($("max-pages").value),max_depth:Number($("max-depth").value),use_sitemaps:$("use-sitemaps").checked,exclude:$("exclude").value.split(",").map(s=>s.trim()).filter(Boolean),skip_variants:$("skip-variants").checked,check_resources:$("check-resources").checked}}:{urls:$("urls").value};
 	if(site)body.site.discover_rendered_links=$("render-javascript").checked&&$("discover-rendered").checked;
 	body.render_javascript=$("render-javascript").checked;
 	body.speed=document.querySelector('input[name="speed"]:checked').value;
@@ -99,7 +100,7 @@
   function renderSummary(p, analytics) {
     const run = p.run; const summary = $("summary"); summary.replaceChildren();
     const outcomes = analytics?.groups.find(g=>g.label==="Результати")?.buckets || [];
-    for(const [name,value] of [["Вибрано URL",run.total],["Оброблено завдань",p.counts.completed+p.counts.failed],["Завдання без збою (не лише 200)",p.counts.completed],["Збої виконання",p.counts.failed],["Редиректи",outcomes[1]?.value ?? "—"],["Robots blocked",outcomes[2]?.value ?? "—"]]) {
+    for(const [name,value] of [["Вибрано URL",run.total],["Оброблено завдань",p.counts.completed+p.counts.failed],["Завдання без збою (не лише 200)",p.counts.completed],["Збої виконання",p.counts.failed],...["Редиректи","Файли","Robots blocked"].map(name=>[name,outcomes.find(b=>b.label===name)?.value ?? "—"])]) {
       const item=el("div",null,"summary-item"); item.append(el("span",name,"summary-label"),el("strong",value,"summary-value")); summary.append(item);
     }
   }
@@ -117,8 +118,9 @@
     $("continue-redirect").hidden=!known||info.kind!=="redirect_external";
   }
   function renderEstimate(p) {
-    const stopped=p.run.status==="canceled"&&p.run.resumable, show=stopped||p.run.status==="running"&&p.remaining>0; $("run-estimate").hidden=!show; if(!show) return;
+    const stopped=p.run.status==="canceled"&&p.run.resumable, show=stopped||p.run.status==="running"&&(p.remaining>0||p.resources); $("run-estimate").hidden=!show; if(!show) return;
     if(stopped) { $("run-estimate").textContent="Аудит зупинено. Протягом 30 днів його можна продовжити кнопкою «Відновити аудит»: перевірені сторінки вдруге не скануються."; return; }
+    if(p.resources) { $("run-estimate").textContent=`Усі сторінки перевірено. Перевіряємо картинки, файли та посилання на інші сайти: ${p.resources.checked.toLocaleString("uk-UA")} із ${p.resources.total.toLocaleString("uk-UA")}. Якщо зупинити аудит зараз, результати сторінок залишаться.`; return; }
     const pages=p.remaining.toLocaleString("uk-UA");
     $("run-estimate").textContent=p.remaining_seconds?`Залишилося приблизно ${roughTime(p.remaining_seconds)} · сторінок у черзі: ${pages}. Аудит можна зупинити й продовжити пізніше.`:`Сторінок у черзі: ${pages}. Прогноз часу з’явиться, коли стане відомий темп.`;
   }
@@ -141,7 +143,7 @@
     clearTimeout(pollTimer);
     try {
       const p=await api(`/api/audits/${runID}/progress`); const run=p.run;
-      $("tab-graph").hidden=run.mode!=="site";
+      $("tab-graph").hidden=run.mode!=="site";$("tab-resources").hidden=run.mode!=="site";
       $("tab-coverage").hidden=run.mode!=="site";$("tab-facets").hidden=run.mode!=="site";
       const badge=statusBadge(run.status,statusText(run)); badge.id="run-status"; $("run-status").replaceWith(badge);
       $("run-reference").textContent="АУДИТ / "+run.id;
@@ -214,7 +216,7 @@
       const item=el("span",name+" ");item.append(el("strong",value));$("graph-summary").append(item);
     }
     const coverage=s.coverage;
-    $("graph-warning").textContent=[s.warning,s.limited?"Досягнуто ліміт обходу.":"",s.truncated?`Неповний набір посилань: ${s.truncated} сторінок.`:"",s.unresolved?"Нуль знайдених редиректів не виключає редиректів серед неперевірених цілей.":"",coverage?.sitemap_known?`HTTP перевірено для ${coverage.sitemap_checked} із ${coverage.sitemap_known} відомих URL sitemap (${coverage.sitemap_percent.toFixed(1)}%).`:"",coverage?.graph_partial?"Глибина попередня; вхідні посилання не знайдені лише серед перевірених сторінок. Completed означає завершення вибраних завдань, а не повний обхід сайту.":"",s.discover_rendered_links?"HTML + DOM":"HTML"].filter(Boolean).join(" ");
+    $("graph-warning").textContent=[s.warning,s.limited?"Досягнуто ліміт обходу.":"",s.truncated?`Неповний набір посилань: ${s.truncated} сторінок.`:"",s.unresolved?"Нуль знайдених редиректів не виключає редиректів серед неперевірених цілей.":"",coverage?.sitemap_known?`HTTP перевірено для ${coverage.sitemap_checked} із ${coverage.sitemap_known} відомих URL sitemap (${coverage.sitemap_percent.toFixed(1)}%).`:"",coverage?.graph_partial?`Обхід неповний: ${(coverage.reasons||[]).join("; ")}. Глибина попередня; вхідні посилання не знайдені лише серед перевірених сторінок.`:"",s.discover_rendered_links?"HTML + DOM":"HTML"].filter(Boolean).join(" ");
     const body=$("graph-table").querySelector("tbody");body.replaceChildren();
     for(const edge of data.edges) {
       const row=el("tr");
@@ -253,7 +255,7 @@
       const site=document.querySelector('input[name="mode"]:checked').value==="site";
       $("limit-label").textContent="До "+(site?Number($("max-pages").max):schema.max_urls).toLocaleString("uk-UA")+" URL";
       $("list-input").hidden=site;$("site-input").hidden=!site;$("urls").disabled=site;$("urls").required=!site;$("root-url").required=site;
-      for(const id of ["root-url","max-pages","max-depth","use-sitemaps","skip-variants","exclude"])$(id).disabled=!site;
+      for(const id of ["root-url","max-pages","max-depth","use-sitemaps","skip-variants","check-resources","exclude"])$(id).disabled=!site;
 	  discoveryControl();
       $("clear").hidden=site;document.querySelector(".input-counts").hidden=site;
     });
@@ -262,7 +264,7 @@
     $("delete-confirm").onclick=safely(confirmDelete);
     if(!runID) { await loadHistory(); return; }
     for(const format of ["issues-html","issues-csv","html","csv"]) $(format+"-export").href=`/api/audits/${runID}/export/${format}`;
-    for(const view of ["overview","pages","graph","international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"]) $("tab-"+view).onclick=()=>{for(const name of ["overview","pages","graph","international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"]) { $(name).hidden=name!==view; $("tab-"+name).setAttribute("aria-selected",String(name===view)); } if(["international","duplicates","routes","coverage","facets","rules","landing","structure","types","cdn"].includes(view)) document.dispatchEvent(new Event("seo:"+view+"-open")); };
+    for(const view of ["overview","pages","graph","international","duplicates","resources","routes","coverage","facets","rules","landing","structure","types","cdn"]) $("tab-"+view).onclick=()=>{for(const name of ["overview","pages","graph","international","duplicates","resources","routes","coverage","facets","rules","landing","structure","types","cdn"]) { $(name).hidden=name!==view; $("tab-"+name).setAttribute("aria-selected",String(name===view)); } if(["international","duplicates","resources","routes","coverage","facets","rules","landing","structure","types","cdn"].includes(view)) document.dispatchEvent(new Event("seo:"+view+"-open")); };
     $("graph-filter").onchange=safely(resetGraph);$("graph-target").onchange=safely(resetGraph);
     $("graph-reset").onclick=safely(()=>{$("graph-target").value="";$("graph-filter").value="all";return resetGraph();});
     $("graph-next").onclick=safely(()=>{if(graphNext)graphCursors.push(graphNext);return graph();});

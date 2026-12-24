@@ -289,6 +289,25 @@ func robotsPolicyCacheKey(parsed *url.URL) (string, error) {
 	return strings.ToLower(parsed.Scheme) + "://" + authority, nil
 }
 
+// forgetFailure прибирає збережену помилку, якщо її спричинив обрив зв'язку:
+// інакше після відновлення інтернету сайт ще якийсь час вважався б недоступним.
+func (c *robotsPolicyCache) forgetFailure(targetURL string) {
+	parsed, err := url.Parse(targetURL)
+	if err != nil {
+		return
+	}
+	key, err := robotsPolicyCacheKey(parsed)
+	if err != nil {
+		return
+	}
+	entry := c.getEntry(key)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.err != nil && !entry.loading {
+		entry.err, entry.expiresAt = nil, time.Time{}
+	}
+}
+
 func (c *robotsPolicyCache) policy(
 	ctx context.Context,
 	key string,

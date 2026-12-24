@@ -108,7 +108,10 @@ type Data struct {
 	HTMLRawBytes               *int64
 	HTMLSizeComplete           bool
 	Googlebot2MBStatus         string
-	DiscoveredLinks            []DiscoveredLink `json:"-"`
+	Checks                     *PageChecks
+	PageText                   *duplicates.PageText `json:"-"`
+	Resources                  []DiscoveredResource `json:"-"`
+	DiscoveredLinks            []DiscoveredLink     `json:"-"`
 	LinksTruncated             bool
 }
 
@@ -226,6 +229,13 @@ type tagAttributes struct {
 	shadowRootMode    []byte
 	role              []byte
 	ariaHidden        []byte
+	src               []byte
+	dataSrc           []byte
+	itemType          []byte
+	typeof            []byte
+	vocab             []byte
+	hasItemType       bool
+	hasTypeof         bool
 	hidden            bool
 	dataNoSnippet     bool
 	hasName           bool
@@ -253,6 +263,16 @@ func readTagAttributes(tokenizer *html.Tokenizer, hasAttributes bool) tagAttribu
 			attributes.hidden = true
 		case bytes.Equal(key, []byte("aria-hidden")):
 			attributes.ariaHidden = value
+		case bytes.Equal(key, []byte("src")):
+			attributes.src = value
+		case bytes.Equal(key, []byte("data-src")), bytes.Equal(key, []byte("data-lazy-src")), bytes.Equal(key, []byte("data-original")):
+			attributes.dataSrc = value
+		case bytes.Equal(key, []byte("itemtype")):
+			attributes.itemType, attributes.hasItemType = value, true
+		case bytes.Equal(key, []byte("vocab")):
+			attributes.vocab = value
+		case bytes.Equal(key, []byte("typeof")):
+			attributes.typeof, attributes.hasTypeof = value, true
 		case bytes.Equal(key, []byte("data-nosnippet")):
 			attributes.dataNoSnippet = true
 		case bytes.Equal(key, []byte("name")):
@@ -322,6 +342,10 @@ type pageParser struct {
 	collectLinks       bool
 	linkCollector      linkCollector
 	discoveredURLs     map[string]int
+	resourceURLs       map[string]struct{}
+	imagesEmptyAlt     int
+	microdata, rdfa    markupTypes
+	schemaVocab        bool
 }
 
 type documentPhase uint8
@@ -372,6 +396,7 @@ func (p *pageParser) handleStartTag(name []byte, attributes tagAttributes) {
 	p.geoStart(name, attributes)
 	p.comparisonStart(name, attributes)
 	p.collectHreflang(name, attributes)
+	p.collectChecks(name, attributes)
 
 	switch {
 	case bytes.Equal(name, []byte("title")):
@@ -709,6 +734,7 @@ func (p *pageParser) finalize() {
 	p.data.StructuredData = p.geo.diagnostics.Result(p.data.URL)
 	p.data.ContentSignature = p.geo.contentSignature(p.data.GEO.ContentSource, p.contentLanguage)
 	p.finishLink()
+	p.finishChecks()
 	p.data.MetaRobots, p.data.MetaRobotsTruncated, p.data.MetaRobotsOriginalLength =
 		p.metaRobots.Result(StorageRobotsTagMaxRunes)
 	p.data.Title, p.data.TitleTruncated, p.data.TitleOriginalLength = p.title.Result()

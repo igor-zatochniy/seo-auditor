@@ -508,7 +508,7 @@ func reportStatusTone(status string, statusCode sql.NullInt32, errorCode string)
 	if statusCode.Valid && (statusCode.Int32 < 200 || statusCode.Int32 >= 300) {
 		return "tone-warning"
 	}
-	if status == auditRunStatusCompleted || status == scanStatusCompleted {
+	if status == auditRunStatusCompleted || status == scanStatusCompleted || status == scanStatusFile {
 		return "tone-success"
 	}
 	return "tone-neutral"
@@ -530,6 +530,8 @@ func reportStatusLabel(status string) string {
 		return "Редирект"
 	case scanStatusBlockedByRobots:
 		return "Заблоковано robots.txt"
+	case scanStatusFile:
+		return "Файл"
 	default:
 		return displayReportValue(status)
 	}

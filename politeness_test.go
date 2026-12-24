@@ -469,3 +469,30 @@ func TestWorkersShareRobotsCacheAndHostConcurrency(t *testing.T) {
 		t.Fatalf("per-host concurrency reached %d, want 1", maxActivePageRequests.Load())
 	}
 }
+
+func TestStaticPaceKeepsSiteLimits(t *testing.T) {
+	target, _ := url.Parse("https://example.com/")
+	fast := func(m *hostPolicyManager) float64 {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return float64(m.getOrCreateStateLocked("example.com").limiter.Limit())
+	}
+	m := newHostPolicyManager(20*time.Millisecond, 16, 10, time.Minute)
+	m.allowStaticPace(target, 10*time.Millisecond)
+	if got := fast(m); got != 50 {
+		t.Fatalf("обережний режим прискорено: %v", got)
+	}
+	m.adaptive = true
+	m.allowStaticPace(target, 10*time.Millisecond)
+	if got := fast(m); got != 100 {
+		t.Fatalf("файли перевіряються повільно: %v", got)
+	}
+	m.observeResponse(target, http.StatusTooManyRequests, "", time.Now())
+	if got := fast(m); got >= 50 {
+		t.Fatalf("відмова сайту не сповільнила перевірку: %v", got)
+	}
+	m.allowStaticPace(target, 10*time.Millisecond)
+	if got := fast(m); got >= 50 {
+		t.Fatalf("обмеження сайту проігноровано: %v", got)
+	}
+}

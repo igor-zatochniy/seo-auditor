@@ -26,7 +26,9 @@ const soft404HeadingPattern = `^[[:space:][:punct:]]*(404|(404[[:space:][:punct:
 
 const soft404Predicate = parsedPagePredicate + ` AND (COALESCE(r.title,'') ~* '` + soft404HeadingPattern + `' OR COALESCE(r.h1,'') ~* '` + soft404HeadingPattern + `')`
 
-var htmlReportFields = strings.Fields(`title title_char_count title_width_px title_status description description_char_count description_width_px description_status description_mobile_status serp_width_model serp_width_approximate h1 h1_count h2_to_h6_status canonical_url is_self_canonical meta_robots og_title og_description og_image twitter_card internal_links_count external_links_count links_count total_images images_missing_alt has_json_ld structured_data has_viewport word_count`)
+const breadcrumbPredicate = `(COALESCE(r.geo_signals->'schema_types','[]'::JSONB) ? 'BreadcrumbList' OR COALESCE(r.checks->'microdata','[]'::JSONB) ? 'BreadcrumbList' OR COALESCE(r.checks->'rdfa','[]'::JSONB) ? 'BreadcrumbList')`
+
+var htmlReportFields = strings.Fields(`title title_char_count title_width_px title_status description description_char_count description_width_px description_status description_mobile_status serp_width_model serp_width_approximate h1 h1_count h2_to_h6_status canonical_url is_self_canonical meta_robots og_title og_description og_image twitter_card internal_links_count external_links_count links_count total_images images_missing_alt images_empty_alt own_words microdata rdfa has_json_ld structured_data has_viewport word_count`)
 
 var resultFilters = map[string]string{
 	"possible_soft_404":    soft404Predicate,
@@ -54,7 +56,14 @@ var resultFilters = map[string]string{
 	"canonical_missing": parsedPagePredicate + " AND COALESCE(r.canonical_url,'') = ''",
 	"canonical_other":   parsedPagePredicate + " AND COALESCE(r.canonical_url,'') <> '' AND NOT r.is_self_canonical",
 	"noindex":           noindexPredicate, "images_alt": parsedPagePredicate + " AND r.images_missing_alt > 0",
-	"json_ld_absent": parsedPagePredicate + " AND NOT r.has_json_ld", "viewport_absent": parsedPagePredicate + " AND NOT r.has_viewport",
+	"canonical_conflict": parsedPagePredicate + ` AND r.url_signals->'html'->>'valid'='true' AND EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.url_signals->'http')='array' THEN r.url_signals->'http' ELSE '[]'::JSONB END) h
+		WHERE h->>'valid'='true' AND jsonb_typeof(h->'fingerprints')='array' AND jsonb_typeof(r.url_signals->'html'->'fingerprints')='array'
+		 AND NOT (h->'fingerprints' ?| ARRAY(SELECT jsonb_array_elements_text(r.url_signals->'html'->'fingerprints'))))`,
+	"thin_content":     fmt.Sprintf(issueIndexableScope, "r") + " AND r.html_size_complete AND COALESCE(" + issueOwnWords + ",r.word_count)<" + strconv.Itoa(thinContentWords),
+	"slow_response":    parsedPagePredicate + " AND r.geo_signals->'http'->>'slow'='true'",
+	"images_empty_alt": parsedPagePredicate + " AND (r.checks->>'images_empty_alt')::INT>0",
+	"files":            "r.scan_status='file'",
+	"json_ld_absent":   parsedPagePredicate + " AND NOT r.has_json_ld", "viewport_absent": parsedPagePredicate + " AND NOT r.has_viewport",
 }
 
 func init() {
@@ -101,6 +110,19 @@ func parseResultQuery(v url.Values) (resultQuery, error) {
 	return q, nil
 }
 
+// checkReportColumns — поля звіту, які зберігаються у складі JSON.
+var checkReportColumns = map[string]string{
+	"response_ms":      responseTimeSQL,
+	"calm_response_ms": "(r.geo_signals->'http'->>'calm_ms')::BIGINT",
+	"images_empty_alt": "(r.checks->>'images_empty_alt')::INT",
+	"own_words":        issueOwnWords,
+	"content_type":     "r.checks->>'content_type'",
+	"microdata":        "(SELECT string_agg(v,', ') FROM jsonb_array_elements_text(r.checks->'microdata') v)",
+	"rdfa":             "(SELECT string_agg(v,', ') FROM jsonb_array_elements_text(r.checks->'rdfa') v)",
+	"security_headers": `(SELECT CASE WHEN COUNT(*) FILTER(WHERE v.value='true')=0 THEN 'немає' ELSE string_agg(CASE v.key WHEN 'hsts' THEN 'HSTS' WHEN 'csp' THEN 'CSP' WHEN 'nosniff' THEN 'nosniff' WHEN 'frame' THEN 'X-Frame-Options' ELSE 'Referrer-Policy' END,', ') FILTER(WHERE v.value='true') END
+		FROM jsonb_each_text(r.checks->'security') v)`,
+}
+
 func reportSelectSQL(includeRendering ...bool) string {
 	return reportSelectSQLWithConfidence(nil, includeRendering...)
 }
@@ -124,6 +146,10 @@ func reportSelectSQLWithConfidence(knownPartial *bool, includeRendering ...bool)
 		}
 		if field.Key == "rendering" && len(includeRendering) > 0 && !includeRendering[0] {
 			columns = append(columns, "NULL::JSONB AS rendering")
+			continue
+		}
+		if expression := checkReportColumns[field.Key]; expression != "" {
+			columns = append(columns, expression+" AS "+field.Key)
 			continue
 		}
 		if field.Key == "rendering_status" {

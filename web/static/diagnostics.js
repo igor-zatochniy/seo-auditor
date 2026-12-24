@@ -45,7 +45,7 @@ window.seoDiagnostics = (() => {
   section.append(el("h3","Швидкість і стабільність"));
   const http=s?.http,p=s?.performance;
   const timing=http?.response_ms;
-  facts(section,[["Від надсилання HTTP-запиту до першого байта",timing==null?"Не виміряно":`${timing} мс${http.slow?" · понад внутрішній орієнтир 1 с":""}`],["Лабораторний прохід",states[p?.status]||"Не виконано"],["LCP",p?.lcp_ms==null?"Не виміряно":`${(p.lcp_ms/1000).toFixed(2)} с · ${ratings[p.lcp_rating]||ratings.unknown}`],["CLS",p?.cls==null?"Не виміряно":`${p.cls.toFixed(3)} · ${ratings[p.cls_rating]||ratings.unknown}`]]);
+  facts(section,[["Від надсилання HTTP-запиту до першого байта",timing==null?"Не виміряно":`${timing} мс${http.parallel>3?` під навантаженням: ${http.parallel} одночасних запитів аудиту`:""}${http.calm_ms!=null?` · ${http.calm_ms} мс без навантаження`:""}${http.slow?" · понад внутрішній орієнтир 1 с":""}`],["Лабораторний прохід",states[p?.status]||"Не виконано"],["LCP",p?.lcp_ms==null?"Не виміряно":`${(p.lcp_ms/1000).toFixed(2)} с · ${ratings[p.lcp_rating]||ratings.unknown}`],["CLS",p?.cls==null?"Не виміряно":`${p.cls.toFixed(3)} · ${ratings[p.cls_rating]||ratings.unknown}`]]);
   section.append(el("p","Локальний desktop-вимір 1280×900 через захищений брокер із rate limit; спостереження 5 с після load. Не польові CWV та не критерій допуску AI. Орієнтири: LCP ≤2,5 с; CLS ≤0,1.","metric-note"));
   if(p?.error)section.append(el("p",p.error,"error"));
   if(p?.blocked)section.append(el("p",`Ресурсів заблоковано: ${p.blocked}. Показники можуть бути спотворені.`,"metric-note"));

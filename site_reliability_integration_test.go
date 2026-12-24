@@ -344,15 +344,15 @@ func TestIssuesExportListsPrioritisedProblems(t *testing.T) {
 		last = rank[row[0]]
 	}
 	for key, want := range map[string]string{
-		"http_4xx": "/missing", "noindex": "/hidden", "title_missing": "/empty", "h1_missing": "/empty", "images_alt": "/empty",
-		"title_duplicate": "/a,/b", "broken_links": "/", "redirect_links": "/", "robots_blocked": "/private/x", "canonical_broken": "/canonical",
+		"noindex": "/hidden", "title_missing": "/empty", "h1_missing": "/empty", "images_alt": "/empty",
+		"title_duplicate": "/a,/b", "broken_links": "/missing", "redirect_links": "/moved", "robots_blocked": "/private/x", "canonical_broken": "/canonical",
 	} {
 		if got := strings.Join(found[key], ","); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
 	}
-	if !strings.Contains(details["broken_links/"], "404 http://site.test") || !strings.HasPrefix(details["title_duplicate/a"], "'=") {
-		t.Errorf("evidence is missing or unsafe: %q / %q", details["broken_links/"], details["title_duplicate/a"])
+	if len(found["http_4xx"]) != 0 || !strings.Contains(details["broken_links/missing"], "Посилань зі сторінок: 1") || !strings.Contains(details["broken_links/missing"], "зі сторінки http://site.test") || !strings.Contains(details["redirect_links/moved"], "/a") || !strings.HasPrefix(details["title_duplicate/a"], "'=") {
+		t.Errorf("evidence is missing or unsafe: %q / %q", details["broken_links/missing"], details["title_duplicate/a"])
 	}
 	response = extensionAPI(t, app, http.MethodGet, "/api/audits/"+cfg.RunID+"/export/issues-html", nil)
 	page := response.Body.String()

@@ -85,12 +85,17 @@ func (c *serpWidthCounter) Width() *int {
 	return &width
 }
 
+// Коротший title займає менш як третину рядка видачі: зазвичай це одне-два слова.
+const minTitleWidthPX = 200
+
 func titleWidthStatus(characters int, width *int) string {
 	switch {
 	case characters == 0:
 		return "Missing"
 	case width == nil:
 		return "Not measured"
+	case *width < minTitleWidthPX:
+		return "Too Short"
 	case *width <= 580:
 		return "Recommended"
 	case *width <= 600:

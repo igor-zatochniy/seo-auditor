@@ -114,7 +114,7 @@ CROSS JOIN LATERAL (VALUES
  ('noindex','critical',flags.parsed AND p.geo_signals->'search'->>'google_indexing'='allowed'
    AND c.geo_signals->'search'->>'google_indexing'='blocked',p.meta_robots||' / '||p.x_robots_tag,c.meta_robots||' / '||c.x_robots_tag),
  ('robots_blocked','critical',p.robots_outcome='allowed' AND c.robots_outcome='disallowed',p.robots_outcome,c.robots_outcome),
- ('request_failed',CASE WHEN c.error_code IN ('rate_limited','bot_challenge') THEN 'warning' ELSE 'critical' END,c.scan_status='failed' AND COALESCE(c.status_code,0)<400 AND p.scan_status IS DISTINCT FROM 'failed',p.scan_status,c.error_code),
+ ('request_failed',CASE WHEN c.error_code IN ('rate_limited','bot_challenge') THEN 'warning' ELSE 'critical' END,(c.scan_status='failed' AND COALESCE(c.status_code,0)<400 AND p.scan_status IS DISTINCT FROM 'failed' OR c.scan_status='file' AND p.scan_status='completed'),p.scan_status,CASE WHEN c.scan_status='file' THEN 'замість сторінки файл: '||COALESCE(c.checks->>'content_type','') ELSE c.error_code END),
  ('canonical_changed','warning',flags.parsed AND NOT c.canonical_url_truncated AND NOT p.canonical_url_truncated
    AND COALESCE(c.url_signals->>'complete','true')='true' AND COALESCE(p.url_signals->>'complete','true')='true'
    AND (COALESCE(c.canonical_url,'')<>COALESCE(p.canonical_url,'') OR identities.canonical_changed),p.canonical_url,c.canonical_url),

@@ -16,6 +16,21 @@ type httpTiming struct {
 	mu      sync.Mutex
 	written time.Time
 	elapsed *int64
+	// parallel — скільки запитів аудитор одночасно надсилав цьому сайту.
+	parallel int
+}
+
+const (
+	slowResponseMS = 1000
+	// За більшої кількості одночасних запитів чергу на сервері створює сам
+	// аудитор, тож такий вимір ще не означає, що сторінка повільна.
+	calmParallelRequests = 3
+)
+
+func (t *httpTiming) load(parallel int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.parallel = parallel
 }
 
 func (t *httpTiming) value() *int64 {
@@ -63,8 +78,11 @@ func observeHTTP(ctx context.Context) (context.Context, func(int) *geo.HTTPObser
 	}
 	ctx = context.WithValue(httptrace.WithClientTrace(ctx, trace), httpTimingKey{}, timing)
 	return ctx, func(status int) *geo.HTTPObservation {
-		r := &geo.HTTPObservation{Status: status, ResponseMS: timing.value()}
-		r.Slow = r.ResponseMS != nil && *r.ResponseMS > 1000
+		timing.mu.Lock()
+		parallel := timing.parallel
+		timing.mu.Unlock()
+		r := &geo.HTTPObservation{Status: status, ResponseMS: timing.value(), Parallel: parallel}
+		r.Slow = r.ResponseMS != nil && *r.ResponseMS > slowResponseMS && parallel <= calmParallelRequests
 		return r
 	}
 }

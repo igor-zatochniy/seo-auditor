@@ -42,6 +42,8 @@ type auditIssue struct {
 	where    string
 	evidence string
 	order    string
+	// rows замінює SQL-умову, якщо проблему рахує код або вона стосується не сторінок.
+	rows func(context.Context, reportQuerier, string, func(auditIssueRow) error) error
 }
 
 // Дублікати рахуються лише серед сторінок, які можуть конкурувати у видачі.
@@ -53,14 +55,23 @@ func duplicateIssueWhere(field string) string {
 		` AND COALESCE(d.` + field + `,'')<>'' GROUP BY d.` + field + ` HAVING COUNT(*)>1)`
 }
 
-func issueLinkTargets(codes string) string {
-	return `COALESCE((SELECT string_agg(v.line,E'\n') FROM (SELECT DISTINCT dst.status_code||' '||e.safe_url AS line FROM audit_site_edges e
-		JOIN audit_site_nodes d ON d.run_id=e.run_id AND d.url_fingerprint=e.to_fingerprint
-		JOIN audit_results dst ON dst.run_id=d.run_id AND dst.target_id=d.target_id
-		WHERE e.run_id=r.run_id AND e.from_target_id=r.target_id AND e.is_internal AND e.kind='link' AND dst.status_code BETWEEN ` + codes + ` ORDER BY line LIMIT 5) v),'')`
-}
+// issueLinkSources пояснює, де саме стоїть посилання. Одне посилання в меню або
+// підвалі є на всіх сторінках, тому це одна проблема, а не сотні рядків.
+const issueLinkSources = `concat_ws(E'\n','Посилань зі сторінок: '||n.internal_inlinks_count||CASE WHEN n.internal_inlinks_count>=10
+	 AND n.internal_inlinks_count*2>=(SELECT COUNT(*) FROM audit_results tr WHERE tr.run_id=r.run_id AND tr.scan_status='completed' AND tr.status_code=200)
+	 THEN ' — більшість сайту, тож шукайте посилання в меню, підвалі або шаблоні' ELSE '' END,
+	(SELECT string_agg(x.line,E'\n' ORDER BY x.id) FROM (SELECT DISTINCT ON (e.from_target_id) e.from_target_id id,
+	 'зі сторінки '||src.safe_url||CASE WHEN e.anchor_text<>'' THEN ' («'||e.anchor_text||'»)' ELSE '' END line
+	 FROM audit_site_edges e JOIN audit_site_nodes src ON src.run_id=e.run_id AND src.target_id=e.from_target_id
+	 WHERE e.run_id=r.run_id AND e.to_fingerprint=n.url_fingerprint AND e.is_internal AND e.kind='link' AND e.from_target_id<>r.target_id
+	 ORDER BY e.from_target_id,e.ordinal LIMIT 3) x),
+	CASE WHEN n.in_sitemap THEN 'Є в sitemap' END)`
 
-const issueInlinks = `CASE WHEN sc.graph_ready THEN 'Внутрішніх сторінок із посиланням: '||COALESCE(n.internal_inlinks_count,0) ELSE '' END`
+const issueLinked = `sc.graph_ready AND n.internal_inlinks_count>0`
+
+const issueOwnWords = `(r.checks->'own'->>'words')::INT`
+
+const issueInlinks = `concat_ws(E'\n',CASE WHEN sc.graph_ready THEN 'Внутрішніх сторінок із посиланням: '||COALESCE(n.internal_inlinks_count,0) END,CASE WHEN n.in_sitemap THEN 'Є в sitemap' END)`
 
 const issueBrokenCanonical = `FROM audit_site_nodes cn JOIN audit_results cr ON cr.run_id=cn.run_id AND cr.target_id=cn.target_id
 	WHERE cn.run_id=r.run_id AND cr.status_code<>200 AND cn.url_fingerprint IN (SELECT decode(f,'hex') FROM jsonb_array_elements_text(
@@ -76,28 +87,49 @@ var auditIssues = []auditIssue{
 	{Key: "robots_unavailable", Priority: issueCritical, Title: "robots.txt недоступний, сторінку не перевірено",
 		Fix:   "robots.txt має повертати 200 або 404. За помилки сервера пошукові системи можуть призупинити обхід усього сайту.",
 		where: "r.scan_status='failed' AND r.error_code='robots_unavailable'", evidence: "r.error_message"},
+	{Key: "broken_links", Priority: issueHigh, Title: "Внутрішні посилання ведуть на неіснуючу сторінку (4xx)",
+		Fix:   "Замініть або видаліть посилання на цю адресу. Якщо сторінка переїхала, налаштуйте 301 на нову. Посилання в меню чи підвалі достатньо виправити один раз у шаблоні.",
+		where: resultFilters["4xx"] + " AND " + issueLinked, evidence: issueLinkSources, order: "n.internal_inlinks_count DESC,"},
 	{Key: "http_4xx", Priority: issueHigh, Title: "Сторінка повертає 4xx",
-		Fix:   "Відновіть сторінку, налаштуйте 301 на найближчий відповідник або приберіть посилання та запис у sitemap.",
-		where: resultFilters["4xx"], evidence: issueInlinks},
+		Fix:   "Приберіть адресу із sitemap, якщо сторінку видалено свідомо. Якщо вона потрібна, відновіть її або налаштуйте 301 на найближчий відповідник.",
+		where: resultFilters["4xx"] + " AND (" + issueLinked + ") IS NOT TRUE", evidence: issueInlinks},
 	{Key: "noindex", Priority: issueHigh, Title: "Сторінку закрито від індексації Google",
 		Fix:      "Переконайтеся, що заборона свідома. Якщо сторінка має бути в пошуку, приберіть noindex/none з meta robots або X-Robots-Tag. Свідомо закриті сторінки приберіть із sitemap.",
 		where:    parsedPagePredicate + " AND r.geo_signals->'search'->>'google_indexing'='blocked'",
 		evidence: "concat_ws(E'\\n',NULLIF('meta robots: '||COALESCE(r.meta_robots,''),'meta robots: '),NULLIF('X-Robots-Tag: '||COALESCE(r.x_robots_tag,''),'X-Robots-Tag: '),CASE WHEN n.in_sitemap THEN 'Є в sitemap' END)"},
-	{Key: "broken_links", Priority: issueHigh, Title: "Посилання на сторінки з помилкою",
-		Fix:   "Замініть або видаліть биті внутрішні посилання на цій сторінці.",
-		where: resultFilters["broken_internal"], evidence: issueLinkTargets("400 AND 599")},
+	{Key: "broken_resources", Priority: issueHigh, Title: "Не відкриваються картинки, файли, стилі або скрипти сайту",
+		Fix:  "Поверніть файл на місце або замініть адресу на сторінках. Файл із шаблону достатньо виправити один раз.",
+		rows: resourceIssueRows("x.state='broken' AND x.internal")},
 	{Key: "title_missing", Priority: issueHigh, Title: "Немає title",
 		Fix:   "Додайте унікальний title, який описує зміст сторінки. Орієнтир ширини — до 580 px.",
 		where: parsedPagePredicate + " AND " + resultFilters["title_missing"], evidence: "CASE WHEN r.h1_count>0 THEN 'H1: '||r.h1 END"},
 	{Key: "canonical_broken", Priority: issueHigh, Title: "Canonical веде на адресу, яка не повертає 200",
 		Fix:   "Вкажіть у canonical кінцеву робочу адресу без редиректів і помилок.",
 		where: parsedPagePredicate + " AND EXISTS(SELECT 1 " + issueBrokenCanonical + ")", evidence: "(SELECT cr.status_code||' '||COALESCE(r.canonical_url,'') " + issueBrokenCanonical + " LIMIT 1)"},
+	{Key: "canonical_conflict", Priority: issueHigh, Title: "Canonical у HTML і в HTTP-заголовку різні",
+		Fix:   "Залиште один canonical: або в HTML, або в заголовку Link, з однаковою адресою. За двох різних Google може проігнорувати обидва.",
+		where: resultFilters["canonical_conflict"], evidence: "concat_ws(E'\\n','У HTML: '||COALESCE(NULLIF(r.canonical_url,''),r.url_signals->'html'->>'url'),(SELECT string_agg('У заголовку: '||(h->>'url'),E'\\n') FROM jsonb_array_elements(r.url_signals->'http') h))"},
 	{Key: "googlebot_size", Priority: issueHigh, Title: "HTML перевищує 2 MiB",
 		Fix:   "Зменште HTML: винесіть вбудовані стилі, скрипти, SVG та дані. Google може не прочитати частину сторінки після ліміту.",
 		where: resultFilters["googlebot_size_risk"], evidence: "'HTML: '||r.html_raw_bytes||' bytes'"},
 	{Key: "main_content_js", Priority: issueMedium, Title: "Основний текст з'являється лише після JavaScript",
 		Fix:   "Віддавайте основний вміст у HTML сервера: SSR, попередня генерація або статична версія.",
 		where: resultFilters["main_content_js_risk"], evidence: "'Ризик: '||(r.rendering->'main_content_dependency'->>'status')"},
+	{Key: "hreflang", Priority: issueMedium, Title: "Помилки hreflang",
+		Fix:  "Кожна мовна версія має посилатися на себе та на всі інші версії повними адресами, а вони — назад. Подробиці по кожній адресі є у вкладці hreflang.",
+		rows: hreflangIssueRows},
+	{Key: "near_duplicates", Priority: issueMedium, Title: "Майже однаковий текст на кількох сторінках",
+		Fix:  "Допишіть кожній сторінці власний текст, об'єднайте їх через 301 або вкажіть canonical на головну версію. Меню та підвал у порівнянні не враховано.",
+		rows: duplicateIssueRows},
+	{Key: "thin_content", Priority: issueMedium, Title: "Мало власного тексту",
+		Fix:   "Додайте корисний опис саме цієї сторінки або закрийте її від індексації, якщо вона службова. Меню, підвал та інші спільні блоки не враховано.",
+		where: resultFilters["thin_content"], evidence: "'Власних слів: '||COALESCE(" + issueOwnWords + ",r.word_count)||CASE WHEN " + issueOwnWords + " IS NOT NULL THEN ' (усього на сторінці: '||r.word_count||')' ELSE '' END", order: "COALESCE(" + issueOwnWords + ",r.word_count),"},
+	{Key: "slow_response", Priority: issueMedium, Title: "Сервер відповідає довше за секунду",
+		Fix:   "Увімкніть кеш сторінок, перевірте повільні запити до бази та потужність хостингу. Час виміряно без навантаження від аудитора.",
+		where: resultFilters["slow_response"], evidence: "'Перший байт: '||COALESCE(r.geo_signals->'http'->>'calm_ms',r.geo_signals->'http'->>'response_ms')||' мс'||CASE WHEN r.geo_signals->'http'->>'calm_ms' IS NOT NULL THEN ' без навантаження; '||(r.geo_signals->'http'->>'response_ms')||' мс під час обходу' ELSE '' END", order: "COALESCE((r.geo_signals->'http'->>'calm_ms')::BIGINT,(r.geo_signals->'http'->>'response_ms')::BIGINT) DESC,"},
+	{Key: "broken_external", Priority: issueMedium, Title: "Не відкриваються адреси інших сайтів",
+		Fix:  "Замініть адресу на робочу або приберіть посилання, скрипт чи картинку.",
+		rows: resourceIssueRows("x.state='broken' AND NOT x.internal")},
 	{Key: "title_duplicate", Priority: issueMedium, Title: "Однаковий title на кількох сторінках",
 		Fix:   "Зробіть title унікальними або об'єднайте сторінки з однаковим призначенням.",
 		where: duplicateIssueWhere("title"), evidence: "r.title", order: "r.title,"},
@@ -112,13 +144,13 @@ var auditIssues = []auditIssue{
 		where: resultFilters["possible_soft_404"], evidence: "concat_ws(' / ',NULLIF(r.title,''),CASE WHEN r.h1_count>0 THEN r.h1 END)"},
 	{Key: "redirect_links", Priority: issueMedium, Title: "Внутрішні посилання ведуть через редирект",
 		Fix:   "Замініть адреси в посиланнях на кінцеві.",
-		where: resultFilters["redirecting_internal"], evidence: issueLinkTargets("300 AND 399")},
+		where: resultFilters["redirects"] + " AND " + issueLinked, evidence: "'Веде на: '||COALESCE(r.redirect_url,'')||E'\\n'||" + issueLinkSources, order: "n.internal_inlinks_count DESC,"},
 	{Key: "robots_blocked", Priority: issueMedium, Title: "Сторінку заблоковано robots.txt",
 		Fix:   "Перевірте, чи заборона свідома. Блокування robots.txt не гарантує відсутності в індексі: для цього потрібен noindex на доступній сторінці.",
 		where: resultFilters["robots_blocked"], evidence: issueInlinks},
 	{Key: "orphan", Priority: issueMedium, Title: "Є в sitemap, але внутрішніх посилань не знайдено",
 		Fix:   "Додайте посилання з відповідних розділів або приберіть застарілу адресу із sitemap. За неповного обходу спершу збільште ліміт сторінок.",
-		where: resultFilters["orphan_candidates"], evidence: "''"},
+		where: resultFilters["orphan_candidates"] + " AND r.status_code=200", evidence: "''"},
 	{Key: "viewport_missing", Priority: issueMedium, Title: "Немає meta viewport",
 		Fix:   `Додайте <meta name="viewport" content="width=device-width, initial-scale=1">.`,
 		where: resultFilters["viewport_absent"], evidence: "''"},
@@ -128,6 +160,15 @@ var auditIssues = []auditIssue{
 	{Key: "jsonld", Priority: issueMedium, Title: "Застереження у JSON-LD",
 		Fix:   "Виправте розмітку за переліком у деталях сторінки та перевірте її валідатором.",
 		where: resultFilters["jsonld_issues"], evidence: "'Застережень: '||jsonb_array_length(r.structured_data->'issues')"},
+	{Key: "title_short", Priority: issueLow, Title: "Закороткий title",
+		Fix:   "Доповніть title: назва товару чи послуги, важлива ознака, місто або бренд. У видачі зазвичай видно до 580 px.",
+		where: parsedPagePredicate + " AND " + resultFilters["title_short"], evidence: "r.title_width_px||' px: '||r.title"},
+	{Key: "images_empty_alt", Priority: issueLow, Title: "Зображення з порожнім alt",
+		Fix:   `Порожній alt правильний лише для декоративних картинок. Фотографіям товарів, схемам та ілюстраціям додайте короткий опис.`,
+		where: resultFilters["images_empty_alt"], evidence: "'Порожній alt: '||(r.checks->>'images_empty_alt')||' із '||r.total_images"},
+	{Key: "security_headers", Priority: issueLow, Title: "Немає заголовків безпеки",
+		Fix:  "Додайте заголовок у налаштуваннях вебсервера, CDN або плагіна. CSP спершу ввімкніть у режимі Report-Only, щоб не зламати сайт.",
+		rows: securityIssueRows},
 	{Key: "description_duplicate", Priority: issueLow, Title: "Однаковий meta description на кількох сторінках",
 		Fix:   "Напишіть окремі описи хоча б для важливих сторінок.",
 		where: duplicateIssueWhere("description"), evidence: "r.description", order: "r.description,"},
@@ -164,6 +205,15 @@ type auditIssueRow struct {
 }
 
 func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue auditIssue, visit func(auditIssueRow) error) error {
+	if issue.rows != nil {
+		if err := issue.rows(ctx, q, id, func(row auditIssueRow) error {
+			row.URL, row.Evidence = redactURL(row.URL), redactText(row.Evidence)
+			return visit(row)
+		}); err != nil {
+			return fmt.Errorf("read audit issue %s: %w", issue.Key, err)
+		}
+		return nil
+	}
 	rows, err := q.Query(ctx, `SELECT r.target_id,r.safe_url,r.status_code,LEFT(COALESCE((`+issue.evidence+`)::TEXT,''),2000)
 		FROM audit_results r LEFT JOIN audit_site_nodes n ON n.run_id=r.run_id AND n.target_id=r.target_id
 		LEFT JOIN audit_site_crawls sc ON sc.run_id=r.run_id
@@ -294,7 +344,7 @@ td.detail{white-space:pre-wrap}col.http{width:64px}a{color:inherit}.fix{margin:8
 {{if eq .Kind "redirect_external"}}<p class="note"><strong>Перевірено лише редирект.</strong> <span class="url">{{.From}}</span> веде на інший сайт: <span class="url">{{.To}}</span>. Запустіть аудит кінцевої адреси.</p>{{end}}
 {{if eq .Kind "rate_limited"}}<p class="note"><strong>Обхід зупинено достроково:</strong> сервер обмежував запити. Список стосується лише перевірених сторінок.</p>{{end}}
 {{if eq .Kind "unreachable"}}<p class="note"><strong>Обхід зупинено достроково:</strong> зник зв'язок із сайтом. Список стосується лише перевірених сторінок.</p>{{end}}{{end}}
-{{with .Coverage}}{{if .Partial}}<p class="note">Покриття неповне: HTTP перевірено для {{.Checked}} із {{.Known}} відомих URL. На неперевірених сторінках можуть бути інші проблеми.</p>{{end}}{{end}}
+{{with .Coverage}}{{if .Partial}}<p class="note">Перевірено не весь сайт{{if .Reasons}}: {{range $i, $reason := .Reasons}}{{if $i}}; {{end}}{{$reason}}{{end}}{{end}}. На неперевірених сторінках можуть бути інші проблеми.</p>{{end}}{{end}}
 <div class="totals">{{range .Totals}}<div class="{{.Key}}"><span class="label">{{.Label}} пріоритет</span><strong>{{.Issues}}</strong><span class="muted">типів проблем · випадків: {{.Pages}}</span></div>{{end}}</div>
 {{if .Groups}}<nav aria-label="Перелік проблем"><table><colgroup><col class="priority"><col><col class="count"></colgroup><thead><tr><th>Пріоритет</th><th>Проблема</th><th>URL</th></tr></thead><tbody>
 {{range .Groups}}<tr class="{{.Priority}}"><td><span class="label">{{.PriorityLabel}}</span></td><td><a href="#{{.Key}}">{{.Title}}</a></td><td>{{.Count}}</td></tr>{{end}}</tbody></table></nav>
