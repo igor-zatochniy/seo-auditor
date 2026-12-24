@@ -61,27 +61,6 @@ func TestConnectionFailuresAreNotBrokenLinks(t *testing.T) {
 	}
 }
 
-func TestSpreadExternalTasksAlternatesHostsAndSamplesShareLinks(t *testing.T) {
-	var tasks []resourceTask
-	for i := range 3 {
-		tasks = append(tasks, resourceTask{url: fmt.Sprintf("https://a.example/%d", i)})
-	}
-	for i := range 5 {
-		tasks = append(tasks, resourceTask{url: fmt.Sprintf("https://share.example/send?u=%d", i)})
-	}
-	spread, similar := spreadExternalTasks(tasks)
-	if len(spread) != 6 || len(similar) != 2 {
-		t.Fatalf("перевіряються %d, пропущено однотипних %d", len(spread), len(similar))
-	}
-	for i := range 3 {
-		first, _ := url.Parse(spread[2*i].url)
-		second, _ := url.Parse(spread[2*i+1].url)
-		if first.Host == second.Host {
-			t.Fatalf("сайти не чергуються: %v", spread)
-		}
-	}
-}
-
 func testResourceChecker(t *testing.T, site string) *resourceChecker {
 	t.Helper()
 	cfg := Config{Workers: 2, AllowPrivateTargets: true, RobotsTotalTimeout: time.Second}
@@ -97,7 +76,7 @@ func testResourceChecker(t *testing.T, site string) *resourceChecker {
 	t.Cleanup(own.CloseIdleConnections)
 	t.Cleanup(foreign.CloseIdleConnections)
 	return &resourceChecker{
-		cfg: cfg, site: site, origin: origin, robots: newRobotsPolicyCache(time.Minute, 10), failures: map[string]*externalHostFailure{},
+		dnsClient: http.DefaultClient, cfg: cfg, site: site, origin: origin, robots: newRobotsPolicyCache(time.Minute, 10), foreignRobots: newRobotsPolicyCache(time.Minute, 10), failures: map[string]*externalHostFailure{},
 		internalClient: &http.Client{Transport: own, CheckRedirect: manual}, internalRobots: newRobotsHTTPClient(own),
 		externalClient: &http.Client{Transport: foreign, CheckRedirect: manual}, externalRobots: newRobotsHTTPClient(foreign),
 	}

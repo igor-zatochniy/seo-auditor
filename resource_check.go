@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -72,7 +72,13 @@ type resourceChecker struct {
 	internalRobots *http.Client
 	externalRobots *http.Client
 	robots         *robotsPolicyCache
-	reach          *hostReachability
+	// foreignRobots окремий, щоб чужі сайти не витісняли robots.txt самого сайту.
+	foreignRobots *robotsPolicyCache
+	reach         *hostReachability
+	dnsClient     *http.Client
+
+	serverMu  sync.Mutex
+	serverIPs []netip.Addr
 
 	mu       sync.Mutex
 	failures map[string]*externalHostFailure
@@ -95,49 +101,180 @@ func (f *externalHostFailure) final() bool {
 	return f.count >= limit
 }
 
-// checkSiteResources перевіряє знайдені картинки, файли та зовнішні посилання.
-// Невдача цього етапу лишає ресурси неперевіреними, але не псує сам аудит.
-func checkSiteResources(ctx context.Context, pool *pgxpool.Pool, cfg Config, site *siteCrawl, client, robotsClient *http.Client, robotsCache *robotsPolicyCache, reach *hostReachability) error {
-	if !site.CheckResources {
-		return nil
-	}
+// resourceStage перевіряє знайдені картинки, файли та зовнішні посилання.
+// Посилання на інші сервери — ще під час обходу сторінок, решту — після нього.
+// Невдача етапу лишає ресурси неперевіреними, але не псує сам аудит.
+type resourceStage struct {
+	pool    *pgxpool.Pool
+	cfg     Config
+	checker *resourceChecker
+	queue   *externalQueue
+	ctx     context.Context
+	cancel  context.CancelFunc
+	// writes розводить запис знайдених і перевірених ресурсів: вони змінюють ті самі рядки.
+	writes   sync.Mutex
+	outcomes chan resourceOutcome
+	workers  sync.WaitGroup
+	stored   chan struct{}
+	stopOnce sync.Once
+
+	mu   sync.Mutex
+	seen map[string]bool
+
+	// saved і failed читають лише після закриття stored.
+	saved  int
+	failed error
+}
+
+func startResourceStage(ctx context.Context, pool *pgxpool.Pool, cfg Config, site *siteCrawl, client, robotsClient *http.Client, robotsCache *robotsPolicyCache, reach *hostReachability) (*resourceStage, error) {
 	origin, err := url.Parse(site.Origin)
 	if err != nil {
-		return err
-	}
-	if err = adoptCrawledResources(ctx, pool, cfg); err != nil {
-		return err
-	}
-	tasks, err := loadResourceTasks(ctx, pool, cfg)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	externalCfg := cfg
 	externalCfg.AllowPrivateTargets = externalPrivateTargets
 	externalCfg.Workers = externalResourceWorkers
 	transport := newHTTPTransport(externalCfg, resourceRequestTimeout)
-	defer transport.CloseIdleConnections()
 	policies := newHostPolicyManager(externalResourceInterval, externalResourcePerHost, 4*DefaultHostStateCacheSize, 5*time.Second)
 	external := &retryRoundTripper{base: transport, policies: policies, policy: retryPolicy{attemptTimeout: resourceRequestTimeout}}
-	checker := &resourceChecker{
-		cfg: cfg, site: site.Origin, origin: origin, internalClient: client, internalRobots: robotsClient, robots: robotsCache, reach: reach,
-		externalClient: &http.Client{Transport: external, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		externalRobots: newRobotsHTTPClient(external), failures: map[string]*externalHostFailure{},
+	s := &resourceStage{
+		pool: pool, cfg: cfg, queue: newExternalQueue(), outcomes: make(chan resourceOutcome, resourceStoreBatch), stored: make(chan struct{}), seen: map[string]bool{},
+		checker: &resourceChecker{
+			cfg: cfg, site: site.Origin, origin: origin, internalClient: client, internalRobots: robotsClient, robots: robotsCache, reach: reach,
+			foreignRobots:  newRobotsPolicyCache(cfg.RobotsCacheTTL, DefaultRobotsCacheMaxEntries),
+			externalClient: &http.Client{Transport: external, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+			externalRobots: newRobotsHTTPClient(external), dnsClient: &http.Client{Transport: transport}, failures: map[string]*externalHostFailure{},
+		},
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, resourceCheckBudget)
-	defer cancel()
-	saved, err := checker.run(checkCtx, pool, tasks)
+	s.ctx, s.cancel = context.WithCancel(ctx)
+	context.AfterFunc(s.ctx, s.queue.wake)
+	for range externalResourceWorkers {
+		s.workers.Go(s.checkExternal)
+	}
+	go func() {
+		defer close(s.stored)
+		defer transport.CloseIdleConnections()
+		s.storeOutcomes()
+	}()
+	return s, nil
+}
+
+// add ставить у чергу лише ті посилання, яких у ній ще не було.
+func (s *resourceStage) add(tasks []resourceTask) {
+	if fresh := s.unseen(tasks); len(fresh) > 0 {
+		s.queue.add(fresh)
+	}
+}
+
+func (s *resourceStage) unseen(tasks []resourceTask) (fresh []resourceTask) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, task := range tasks {
+		if key := string(task.fingerprint); !s.seen[key] {
+			s.seen[key] = true
+			fresh = append(fresh, task)
+		}
+	}
+	return fresh
+}
+
+func (s *resourceStage) checkExternal() {
+	for {
+		task, host, ok := s.queue.next(s.ctx)
+		if !ok {
+			return
+		}
+		if host == nil {
+			s.outcomes <- resourceOutcome{fingerprint: task.fingerprint, state: resourceUnverified, reason: "similar"}
+			continue
+		}
+		if s.queue.needsPlacement(host) && !s.queue.place(host, task, s.checker.sharesServer(s.ctx, host.name)) {
+			continue
+		}
+		s.check(task)
+		s.queue.done(host)
+	}
+}
+
+func (s *resourceStage) check(task resourceTask) bool {
+	outcome, ok := s.checker.check(s.ctx, task)
+	if ok {
+		outcome.fingerprint = task.fingerprint
+		s.outcomes <- outcome
+	}
+	return ok
+}
+
+// checkInternal перевіряє файли самого сайту, коли обхід сторінок завершено.
+func (s *resourceStage) checkInternal(tasks []resourceTask) {
+	queue := make(chan resourceTask, len(tasks))
+	for _, task := range tasks {
+		queue <- task
+	}
+	close(queue)
+	// Рендеринг сторінок іде в один потік, але перевірці файлів він не потрібен.
+	for range min(max(s.cfg.Workers, s.cfg.MaxConcurrentPerHost, 1), len(tasks)) {
+		s.workers.Go(func() {
+			for task := range queue {
+				if !s.check(task) {
+					return
+				}
+			}
+		})
+	}
+}
+
+// finish викликається після обходу сторінок і чекає на решту перевірок.
+func (s *resourceStage) finish(ctx context.Context, limited bool) error {
+	defer s.stop()
+	if err := adoptCrawledResources(ctx, s.pool, s.cfg); err != nil {
+		return err
+	}
+	tasks, err := loadResourceTasks(ctx, s.pool, s.cfg)
 	if err != nil {
 		return err
 	}
+	var internal, external []resourceTask
+	for _, task := range tasks {
+		if task.internal {
+			internal = append(internal, task)
+		} else {
+			external = append(external, task)
+		}
+	}
+	budget := time.AfterFunc(resourceCheckBudget, s.cancel)
+	defer budget.Stop()
+	s.add(external)
+	s.checkInternal(s.unseen(internal))
+	s.queue.release()
+	s.wait()
+	if s.failed != nil {
+		return s.failed
+	}
+	total := len(s.seen)
 	state := resourcesStateDone
-	if saved < len(tasks) || site.ResourcesLimited {
+	if s.saved < total || limited {
 		state = resourcesStatePartial
 	}
-	stateCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), effectiveDBWriteTimeout(cfg))
+	stateCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), effectiveDBWriteTimeout(s.cfg))
 	defer stop()
-	slog.Info("Перевірку картинок, файлів і зовнішніх посилань завершено", "run_id", cfg.RunID, "checked", saved, "total", len(tasks))
-	return setResourcesState(stateCtx, pool, cfg, state)
+	slog.Info("Перевірку картинок, файлів і зовнішніх посилань завершено", "run_id", s.cfg.RunID, "checked", s.saved, "total", total)
+	return setResourcesState(stateCtx, s.pool, s.cfg, state)
+}
+
+// stop перериває перевірку, але зберігає вже отримані відповіді.
+func (s *resourceStage) stop() {
+	s.cancel()
+	s.wait()
+}
+
+func (s *resourceStage) wait() {
+	s.stopOnce.Do(func() {
+		s.queue.close()
+		s.workers.Wait()
+		close(s.outcomes)
+	})
+	<-s.stored
 }
 
 // adoptCrawledResources не запитує повторно адреси, які вже перевірив обхід.
@@ -177,95 +314,23 @@ func loadResourceTasks(ctx context.Context, pool *pgxpool.Pool, cfg Config) ([]r
 	return tasks, err
 }
 
-// spreadExternalTasks чергує сайти, щоб один повільний не займав усіх workers.
-// Однотипні посилання, наприклад «поділитися» з різними параметрами, перевіряє
-// лише вибірка: решта ведуть на ту саму сторінку чужого сайту.
-func spreadExternalTasks(tasks []resourceTask) (spread []resourceTask, similar []resourceTask) {
-	type positioned struct {
-		task  resourceTask
-		order int
-	}
-	hosts, paths := map[string]int{}, map[string]int{}
-	var queue []positioned
-	for _, task := range tasks {
-		u, err := url.Parse(task.url)
-		if err != nil {
-			continue
-		}
-		if u.RawQuery != "" {
-			path := u.Host + u.Path
-			if paths[path]++; paths[path] > maxSimilarExternalLinks {
-				similar = append(similar, task)
-				continue
-			}
-		}
-		queue = append(queue, positioned{task, hosts[u.Host]})
-		hosts[u.Host]++
-	}
-	sort.SliceStable(queue, func(i, j int) bool { return queue[i].order < queue[j].order })
-	for _, item := range queue {
-		spread = append(spread, item.task)
-	}
-	return spread, similar
-}
-
-func (c *resourceChecker) run(ctx context.Context, pool *pgxpool.Pool, tasks []resourceTask) (int, error) {
-	var internal, external []resourceTask
-	for _, task := range tasks {
-		if task.internal {
-			internal = append(internal, task)
-		} else {
-			external = append(external, task)
-		}
-	}
-	external, similar := spreadExternalTasks(external)
-	outcomes := make(chan resourceOutcome, resourceStoreBatch)
-	var wg sync.WaitGroup
-	start := func(workers int, tasks []resourceTask) {
-		queue := make(chan resourceTask, len(tasks))
-		for _, task := range tasks {
-			queue <- task
-		}
-		close(queue)
-		for range min(workers, len(tasks)) {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for task := range queue {
-					outcome, ok := c.check(ctx, task)
-					if !ok {
-						return
-					}
-					outcome.fingerprint = task.fingerprint
-					outcomes <- outcome
-				}
-			}()
-		}
-	}
-	// Рендеринг сторінок іде в один потік, але перевірці файлів він не потрібен.
-	start(max(c.cfg.Workers, c.cfg.MaxConcurrentPerHost, 1), internal)
-	start(externalResourceWorkers, external)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for _, task := range similar {
-			outcomes <- resourceOutcome{fingerprint: task.fingerprint, state: resourceUnverified, reason: "similar"}
-		}
-	}()
-	go func() { wg.Wait(); close(outcomes) }()
-
-	saved := 0
-	var failed error
+func (s *resourceStage) storeOutcomes() {
 	batch := make([]resourceOutcome, 0, resourceStoreBatch)
 	store := func() {
-		if len(batch) == 0 || failed != nil {
+		if len(batch) == 0 || s.failed != nil {
+			batch = batch[:0]
 			return
 		}
 		// Відповідь уже отримано: скасування аудиту не повинно її викидати.
-		storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), effectiveDBWriteTimeout(c.cfg))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), effectiveDBWriteTimeout(s.cfg))
 		defer cancel()
-		if failed = storeResourceOutcomes(storeCtx, pool, c.cfg, batch); failed == nil {
-			saved += len(batch)
+		s.writes.Lock()
+		s.failed = storeResourceOutcomes(ctx, s.pool, s.cfg, batch)
+		s.writes.Unlock()
+		if s.failed == nil {
+			s.saved += len(batch)
+		} else {
+			s.cancel()
 		}
 		batch = batch[:0]
 	}
@@ -273,10 +338,10 @@ func (c *resourceChecker) run(ctx context.Context, pool *pgxpool.Pool, tasks []r
 	defer ticker.Stop()
 	for {
 		select {
-		case outcome, open := <-outcomes:
+		case outcome, open := <-s.outcomes:
 			if !open {
 				store()
-				return saved, failed
+				return
 			}
 			if batch = append(batch, outcome); len(batch) >= resourceStoreBatch {
 				store()
@@ -326,7 +391,7 @@ func (c *resourceChecker) check(ctx context.Context, task resourceTask) (resourc
 		}
 		c.mu.Unlock()
 	}
-	for {
+	for repeated := false; ; {
 		outcome, err := c.request(ctx, task)
 		if ctx.Err() != nil || errors.Is(err, errHostThrottled) {
 			return resourceOutcome{}, false
@@ -336,8 +401,24 @@ func (c *resourceChecker) check(ctx context.Context, task resourceTask) (resourc
 			if waitForRetry(ctx, resourceOfflineRetryPeriod) != nil {
 				return resourceOutcome{}, false
 			}
-			c.robots.forgetFailure(task.url)
+			c.policies(task.internal).forgetFailure(task.url)
 			continue
+		}
+		if outcome.reason == "dns" {
+			switch c.publicDomain(ctx, missingDomain(err, task.url)) {
+			case domainExists:
+				if !repeated {
+					repeated = true
+					c.policies(task.internal).forgetFailure(task.url)
+					continue
+				}
+				outcome.state, outcome.reason = resourceUnverified, "dns_local"
+			case domainUnknown:
+				outcome.state, outcome.reason = resourceUnverified, "dns_unconfirmed"
+			}
+			if ctx.Err() != nil {
+				return resourceOutcome{}, false
+			}
 		}
 		if !task.internal {
 			c.mu.Lock()
@@ -381,10 +462,17 @@ func (c *resourceChecker) clients(internal bool) (client, robots *http.Client) {
 	return c.externalClient, c.externalRobots
 }
 
+func (c *resourceChecker) policies(internal bool) *robotsPolicyCache {
+	if internal {
+		return c.robots
+	}
+	return c.foreignRobots
+}
+
 // request повертає помилку лише тоді, коли сервер не відповів узагалі.
 func (c *resourceChecker) request(ctx context.Context, task resourceTask) (resourceOutcome, error) {
 	_, robotsClient := c.clients(task.internal)
-	allowed, err := c.robots.isAllowedByRobots(ctx, robotsClient, task.url, c.cfg.RobotsTotalTimeout)
+	allowed, err := c.policies(task.internal).isAllowedByRobots(ctx, robotsClient, task.url, c.cfg.RobotsTotalTimeout)
 	if err != nil {
 		if errors.Is(err, errHostThrottled) || connectionFailureReason(err) != "" {
 			return connectionFailureOutcome(err), err

@@ -126,6 +126,12 @@ func TestStoppedSiteAuditResumesWithoutRescanning(t *testing.T) {
 			if err != nil || stopped.Percentage >= 100 {
 				t.Fatalf("a stopped audit looks finished: %+v error=%v", stopped, err)
 			}
+			// Сторінки в черзі не є сторінками, які сайт не показав.
+			coverage, err := loadReportCoverage(ctx, pool, id)
+			reasons := strings.Join(coverage.Reasons, "; ")
+			if err != nil || !coverage.Partial || !strings.Contains(reasons, "ще не перевірено") || strings.Contains(reasons, "сайт не показав") {
+				t.Fatalf("reasons=%q error=%v", reasons, err)
+			}
 			rows, err := pool.Query(ctx, `SELECT safe_url FROM audit_results WHERE run_id=$1`, id)
 			if err != nil {
 				t.Fatal(err)
