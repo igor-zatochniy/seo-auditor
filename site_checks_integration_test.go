@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -275,27 +276,95 @@ func TestStoppingResourceCheckKeepsFinishedAudit(t *testing.T) {
 	}
 }
 
+// Посилання на інші сервери перевіряються, поки триває обхід, а сайт на тому
+// самому сервері чекає, щоб не сповільнювати сторінки.
+func TestExternalLinksAreCheckedDuringCrawl(t *testing.T) {
+	ctx, pool, cfg := webIntegration(t)
+	loopbackTestDNS(t)
+	allowPrivateExternals(t)
+	farChecked := make(chan struct{})
+	var farOnce sync.Once
+	var crawling, sister, early atomic.Int32
+	var port string
+	port = hostFixture(t, map[string]http.HandlerFunc{
+		"site.test": func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/":
+				htmlPage(w, "<title>Головна</title>", `<a href="/wait">Чекає</a><a href="http://shop.far.test:`+port+`/ok">Далекий</a><a href="http://sister.test:`+port+`/ok">Сусід</a>`)
+			case "/wait":
+				crawling.Store(1)
+				defer crawling.Store(0)
+				select {
+				case <-farChecked:
+				case <-time.After(20 * time.Second):
+				}
+				time.Sleep(200 * time.Millisecond)
+				htmlPage(w, "<title>Чекає</title>", `<a href="http://shop.far.test:`+port+`/late">Пізнє</a>`)
+			default:
+				http.NotFound(w, r)
+			}
+		},
+		"shop.far.test": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/ok" && crawling.Load() == 1 {
+				early.Add(1)
+			}
+			if r.URL.Path == "/ok" {
+				farOnce.Do(func() { close(farChecked) })
+			} else {
+				http.NotFound(w, r)
+			}
+		},
+		"sister.test": func(w http.ResponseWriter, r *http.Request) {
+			if crawling.Load() == 1 {
+				t.Error("сусіда по серверу перевірено під час обходу")
+			}
+			sister.Add(1)
+		},
+	})
+	if err := createSiteAuditRun(ctx, pool, &cfg, siteCrawlOptions{RootURL: "http://site.test:" + port + "/", MaxPages: 10, MaxDepth: 2, CheckResources: true}); err != nil {
+		t.Fatal(err)
+	}
+	if code := executeCapturedAuditRun(ctx, pool, cfg, false); code != exitSuccess {
+		t.Fatal(code)
+	}
+	if early.Load() == 0 || sister.Load() == 0 {
+		t.Fatalf("під час обходу перевірено %d, сусіда після нього — %d", early.Load(), sister.Load())
+	}
+	summary, err := loadResourceSummary(ctx, pool, cfg.RunID)
+	if err != nil || summary.State != resourcesStateDone || summary.Total != 3 || summary.Counts[resourceOK] != 2 || summary.Counts[resourceBroken] != 1 {
+		t.Fatalf("ресурси: %+v %v", summary, err)
+	}
+}
+
 func TestSlowPagesAreMeasuredAgainWithoutLoad(t *testing.T) {
 	ctx, pool, cfg := webIntegration(t)
 	loopbackTestDNS(t)
 	var port string
 	var loaded atomic.Bool
 	loaded.Store(true)
+	var once sync.Once
 	port = hostFixture(t, map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/always" || r.URL.Path == "/busy" && loaded.Load() {
 			time.Sleep(1100 * time.Millisecond)
 		}
+		if r.URL.Path == "/hiccup" {
+			once.Do(func() { time.Sleep(1100 * time.Millisecond) })
+		}
 		htmlPage(w, "<title>Сторінка</title>", "текст")
 	}})
 	base := "http://site.test:" + port
-	if err := createExplicitAuditRun(ctx, pool, &cfg, []string{base + "/always", base + "/busy", base + "/fast"}); err != nil {
+	if err := createExplicitAuditRun(ctx, pool, &cfg, []string{base + "/always", base + "/busy", base + "/fast", base + "/hiccup"}); err != nil {
 		t.Fatal(err)
 	}
 	if code := executeCapturedAuditRun(ctx, pool, cfg, false); code != exitSuccess {
 		t.Fatal(code)
 	}
+	// Один повільний вимір сторінки не є доказом: аудит уже перевірив її ще раз.
+	if issues := issueRows(t, siteApp(t, ctx, pool, cfg), cfg.RunID)["slow_response"]; len(issues["site.test/hiccup"]) != 0 || len(issues["site.test/always"]) != 1 {
+		t.Fatalf("випадкову затримку названо проблемою: %v", issues)
+	}
 	// Імітуємо обхід під власним навантаженням аудитора.
-	if _, err := pool.Exec(ctx, `UPDATE audit_results SET geo_signals=jsonb_set(jsonb_set(geo_signals,'{http,parallel}','16'),'{http,slow}','false') WHERE run_id=$1`, cfg.RunID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE audit_results SET geo_signals=jsonb_set(jsonb_set(geo_signals #- '{http,calm_ms}','{http,parallel}','16'),'{http,slow}','false') WHERE run_id=$1`, cfg.RunID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE audit_run_targets SET request_url=r.safe_url FROM audit_results r WHERE audit_run_targets.run_id=$1 AND r.run_id=$1 AND r.target_id=audit_run_targets.target_id`, cfg.RunID); err != nil {

@@ -18,7 +18,8 @@ const (
 var resourceKindLabels = map[string]string{"image": "Картинка", "script": "Скрипт", "style": "Стиль", "file": "Файл", "external": "Посилання"}
 
 var resourceReasonLabels = map[string]string{
-	"dns": "такого домену не існує", "html_instead": "замість файлу відкривається HTML-сторінка",
+	"dns": "такого домену не існує", "dns_local": "домен існує, але ваша мережа його не знаходить: відкрийте посилання вручну",
+	"dns_unconfirmed": "домен не знайдено, але підтвердити це не вдалося: відкрийте посилання вручну", "html_instead": "замість файлу відкривається HTML-сторінка",
 	"timeout": "сервер не відповів вчасно", "tls": "проблема із сертифікатом HTTPS", "connection": "з'єднання не вдалося",
 	"refused": "сайт не дозволяє автоматичну перевірку", "http_error": "нестандартна відповідь сервера",
 	"robots": "заборонено robots.txt", "robots_unavailable": "robots.txt недоступний",

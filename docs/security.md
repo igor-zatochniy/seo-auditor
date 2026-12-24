@@ -8,6 +8,8 @@
 
 Нові TCP-з’єднання дозволено до публічних IPv4/IPv6, конкретної IPv4-адреси `postgres:5432` та, з rendering overlay, `browser:9222`. Docker DNS і loopback healthcheck мають окремі винятки. Приватні/службові діапазони, host gateway, metadata endpoint, IPv6 ULA/link-local і перехідні NAT64/6to4 мережі не дозволено. Native Go-запуск не має цього Docker-бар’єра. Firewall не захищає від адміністратора Docker і не замінює SafeDialContext, пароль БД чи web-authentication.
 
+Коли DNS вашої мережі не знаходить домен зовнішнього посилання, його назва (без шляху й параметрів) перевіряється через HTTPS у публічних DNS `1.1.1.1` і `8.8.8.8`. Інші домени туди не надсилаються.
+
 `ALLOW_PRIVATE_TARGETS` у базовому Compose завжди `false`. Інтеграційні тести локальних HTTP fixtures запускаються окремо, не в production parser. Не додавайте довільні IP до винятків. Після заміни guard/network через зовнішні Docker-команди перезапустіть parser через узгоджений `docker compose up -d --wait`; не використовуйте старий parser зі старим network namespace.
 
 PostgreSQL не публікує порт на Windows. Коли прямий доступ справді потрібен:

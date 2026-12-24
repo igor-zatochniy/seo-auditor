@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"sync"
@@ -472,11 +471,17 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 
 	logger.Info("Починається паралельна обробка URL та збереження результатів")
 	var hooks resultPersistenceHooks
+	var resourceChecks *resourceStage
 	if site != nil {
 		ownText := newOwnTextTracker(dbPool, cfg, site.Template)
 		var resources *resourceCollector
 		if site.CheckResources {
-			resources = newResourceCollector(dbPool, cfg, site)
+			if resourceChecks, err = startResourceStage(workCtx, dbPool, cfg, site, pageHTTPClient, robotsHTTPClient, robotsCache, reachability); err != nil {
+				logger.Warn("Картинки, файли та зовнішні посилання не перевірятимуться", "error", sanitizeError(err))
+			} else {
+				defer resourceChecks.stop()
+				resources = newResourceCollector(dbPool, cfg, site, resourceChecks)
+			}
 		}
 		hooks = resultPersistenceHooks{
 			prepare: ownText.prepare,
@@ -628,11 +633,9 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	if err := measureCalmResponses(workCtx, dbPool, cfg, pageHTTPClient); err != nil && workCtx.Err() == nil {
 		logger.Warn("Не вдалося повторно виміряти найповільніші сторінки", "error", sanitizeError(err))
 	}
-	if site != nil {
-		if origin, err := url.Parse(site.Origin); err == nil {
-			hostPolicies.allowStaticPace(origin, staticFileInterval)
-		}
-		if err := checkSiteResources(workCtx, dbPool, cfg, site, pageHTTPClient, robotsHTTPClient, robotsCache, reachability); err != nil && workCtx.Err() == nil {
+	if resourceChecks != nil {
+		hostPolicies.allowStaticPace(resourceChecks.checker.origin, staticFileInterval)
+		if err := resourceChecks.finish(workCtx, site.ResourcesLimited); err != nil && workCtx.Err() == nil {
 			logger.Warn("Не вдалося перевірити картинки, файли та зовнішні посилання", "error", sanitizeError(err))
 		}
 	}

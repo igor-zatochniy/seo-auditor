@@ -22,7 +22,8 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// Домени *.test резолвляться у loopback лише всередині тестового процесу.
+// Домени *.test резолвляться у loopback лише всередині тестового процесу, а
+// *.far.test — в іншу його адресу, ніби сайт працює на окремому сервері.
 func loopbackTestDNS(t *testing.T) {
 	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -43,9 +44,13 @@ func loopbackTestDNS(t *testing.T) {
 			response := dnsmessage.Message{Header: dnsmessage.Header{ID: query.ID, Response: true, RecursionAvailable: true}, Questions: query.Questions}
 			for _, q := range query.Questions {
 				if q.Type == dnsmessage.TypeA && strings.HasSuffix(q.Name.String(), ".test.") {
+					server := byte(1)
+					if strings.HasSuffix(q.Name.String(), ".far.test.") {
+						server = 2
+					}
 					response.Answers = append(response.Answers, dnsmessage.Resource{
 						Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET},
-						Body:   &dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}},
+						Body:   &dnsmessage.AResource{A: [4]byte{127, 0, 0, server}},
 					})
 				}
 			}
@@ -59,20 +64,35 @@ func loopbackTestDNS(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "udp", conn.LocalAddr().String())
 	}}
 	t.Cleanup(func() { net.DefaultResolver = original; _ = conn.Close() })
+	publicDNSFixture(t, nil)
 }
 
 func hostFixture(t *testing.T, hosts map[string]http.HandlerFunc) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, _ := net.SplitHostPort(r.Host)
 		if handler := hosts[host]; handler != nil {
 			handler(w, r)
 			return
 		}
 		http.NotFound(w, r)
-	}))
+	})
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	u, _ := url.Parse(server.URL)
+	for host := range hosts {
+		if !strings.HasSuffix(host, ".far.test") {
+			continue
+		}
+		listener, err := net.Listen("tcp", "127.0.0.2:"+u.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		far := &http.Server{Handler: handler, ReadHeaderTimeout: time.Minute}
+		go func() { _ = far.Serve(listener) }()
+		t.Cleanup(func() { _ = far.Close() })
+		break
+	}
 	return u.Port()
 }
 
