@@ -157,11 +157,17 @@ func TestSiteCrawlPipelineGraphAndPrivacy(t *testing.T) {
 	hits := map[string]int{}
 	var order []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		hits[r.URL.RequestURI()]++
-		order = append(order, r.URL.Path)
-		mu.Unlock()
+		if !comparesVersions(r) {
+			mu.Lock()
+			hits[r.URL.RequestURI()]++
+			order = append(order, r.URL.Path)
+			mu.Unlock()
+		}
 		base := "http://" + r.Host
+		if strings.HasPrefix(r.URL.Path, "/seo-auditor-") {
+			http.NotFound(w, r)
+			return
+		}
 		switch r.URL.Path {
 		case "/robots.txt":
 			io.WriteString(w, "User-agent: *\nDisallow: /blocked\nSitemap: "+base+"/map.xml\n")

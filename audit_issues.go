@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -42,8 +43,16 @@ type auditIssue struct {
 	where    string
 	evidence string
 	order    string
+	// priority — SQL-вираз, якщо серйозність залежить від сторінки. NULL лишає Priority.
+	priority string
+	// also — інші рівні серйозності, які можуть мати окремі рядки.
+	also []string
 	// rows замінює SQL-умову, якщо проблему рахує код або вона стосується не сторінок.
 	rows func(context.Context, reportQuerier, string, func(auditIssueRow) error) error
+	// summary коротко описує масштаб проблеми, наприклад частку сторінок sitemap.
+	summary func(context.Context, reportQuerier, string) (string, error)
+	// needs називає дані, без яких відсутність проблем нічого не доводить.
+	needs checkNeed
 }
 
 // Дублікати рахуються лише серед сторінок, які можуть конкурувати у видачі.
@@ -78,28 +87,61 @@ const issueBrokenCanonical = `FROM audit_site_nodes cn JOIN audit_results cr ON 
 	CASE WHEN jsonb_typeof(r.url_signals->'html'->'fingerprints')='array' THEN r.url_signals->'html'->'fingerprints' ELSE '[]'::JSONB END) f)`
 
 var auditIssues = []auditIssue{
-	{Key: "http_5xx", Priority: issueCritical, Title: "Помилка сервера (5xx)",
+	{Key: "http_5xx", needs: needResults, Priority: issueCritical, Title: "Помилка сервера (5xx)",
 		Fix:   "Знайдіть причину в журналах сервера або застосунку, виправте її та повторно перевірте сторінку. Тривалі 5xx призводять до випадіння сторінок з індексу.",
 		where: resultFilters["5xx"], evidence: issueInlinks},
-	{Key: "request_failed", Priority: issueCritical, Title: "Сторінка не відповідає",
+	{Key: "request_failed", needs: needResults, Priority: issueCritical, Title: "Сторінка не відповідає",
 		Fix:   "Перевірте доступність адреси, DNS, TLS-сертифікат і час відповіді сервера. Якщо сторінка відкривається у браузері, перевірте, чи не блокує crawler захист сайту.",
 		where: "r.scan_status='failed' AND r.error_code='request_failed'", evidence: "r.error_message"},
-	{Key: "robots_unavailable", Priority: issueCritical, Title: "robots.txt недоступний, сторінку не перевірено",
+	{Key: "robots_unavailable", needs: needResults, Priority: issueCritical, Title: "robots.txt недоступний, сторінку не перевірено",
 		Fix:   "robots.txt має повертати 200 або 404. За помилки сервера пошукові системи можуть призупинити обхід усього сайту.",
 		where: "r.scan_status='failed' AND r.error_code='robots_unavailable'", evidence: "r.error_message"},
-	{Key: "broken_links", Priority: issueHigh, Title: "Внутрішні посилання ведуть на неіснуючу сторінку (4xx)",
+	{Key: "sitemap_errors", needs: needSitemap | ownScope, Priority: issueCritical, Title: "У sitemap помилкові адреси",
+		Fix:  "Залиште в sitemap лише адреси, які відповідають 200, відкриті для індексації та вказують canonical на себе. Інакше Google витрачає обхід на непотрібні адреси й менше довіряє файлу.",
+		rows: sitemapIssueRows, summary: sitemapIssueSummary},
+	{Key: "googlebot_blocked", Priority: issueCritical, also: []string{issueLow}, Title: "Сторінка відкривається, але закрита для Googlebot",
+		Fix:   "Приберіть зайву заборону з групи Googlebot у robots.txt. Перевірка дивиться саме на Googlebot, тому сторінка може бути видимою для людей та інших роботів і водночас не потрапляти в Google.",
+		where: parsedPagePredicate + " AND " + googlebotBlockedSQL, evidence: googlebotBlockedEvidence, order: "COALESCE(n.crawl_depth,99)>0,COALESCE(n.internal_inlinks_count,0) DESC,",
+		priority: "CASE WHEN r.geo_signals->'search'->>'google_indexing'='blocked' OR " + canonicalElsewhereSQL + " THEN '" + issueLow + "' END",
+		summary:  googlebotBlockedSummary},
+	{Key: "traffic_loss", needs: needSearch | ownScope, Priority: issueCritical, also: []string{issueHigh, issueMedium}, Title: "Сторінки з пошуковим трафіком більше не доступні",
+		Fix:  "Почніть зі сторінок, де найбільше кліків. Поверніть сторінку або зніміть заборону. Якщо її замінено, поставте редирект 301 на найближчу за змістом сторінку, а не на головну.",
+		rows: trafficLossRows, summary: trafficLossSummary},
+	{Key: "redirect_chain", needs: needResults, Priority: issueCritical, also: []string{issueHigh}, Title: "Ланцюжки, петлі та редиректи на помилку",
+		Fix:  "Спрямуйте першу адресу одразу на кінцеву сторінку одним постійним редиректом 301 або 308. Петлю розірвіть, а редирект на помилку замініть на живу сторінку або код 410.",
+		rows: redirectChainRows, summary: redirectChainSummary},
+	{Key: "broken_links", needs: needGraph, Priority: issueHigh, Title: "Внутрішні посилання ведуть на неіснуючу сторінку (4xx)",
 		Fix:   "Замініть або видаліть посилання на цю адресу. Якщо сторінка переїхала, налаштуйте 301 на нову. Посилання в меню чи підвалі достатньо виправити один раз у шаблоні.",
 		where: resultFilters["4xx"] + " AND " + issueLinked, evidence: issueLinkSources, order: "n.internal_inlinks_count DESC,"},
-	{Key: "http_4xx", Priority: issueHigh, Title: "Сторінка повертає 4xx",
+	{Key: "http_4xx", needs: needResults, Priority: issueHigh, Title: "Сторінка повертає 4xx",
 		Fix:   "Приберіть адресу із sitemap, якщо сторінку видалено свідомо. Якщо вона потрібна, відновіть її або налаштуйте 301 на найближчий відповідник.",
 		where: resultFilters["4xx"] + " AND (" + issueLinked + ") IS NOT TRUE", evidence: issueInlinks},
 	{Key: "noindex", Priority: issueHigh, Title: "Сторінку закрито від індексації Google",
 		Fix:      "Переконайтеся, що заборона свідома. Якщо сторінка має бути в пошуку, приберіть noindex/none з meta robots або X-Robots-Tag. Свідомо закриті сторінки приберіть із sitemap.",
 		where:    parsedPagePredicate + " AND r.geo_signals->'search'->>'google_indexing'='blocked'",
 		evidence: "concat_ws(E'\\n',NULLIF('meta robots: '||COALESCE(r.meta_robots,''),'meta robots: '),NULLIF('X-Robots-Tag: '||COALESCE(r.x_robots_tag,''),'X-Robots-Tag: '),CASE WHEN n.in_sitemap THEN 'Є в sitemap' END)"},
-	{Key: "broken_resources", Priority: issueHigh, Title: "Не відкриваються картинки, файли, стилі або скрипти сайту",
+	{Key: "broken_resources", needs: needResources, Priority: issueHigh, Title: "Не відкриваються картинки, файли, стилі або скрипти сайту",
 		Fix:  "Поверніть файл на місце або замініть адресу на сторінках. Файл із шаблону достатньо виправити один раз.",
 		rows: resourceIssueRows("x.state='broken' AND x.internal")},
+	{Key: "unknown_url_ok", needs: needUnknownURLs | ownScope, Priority: issueHigh, also: []string{issueMedium}, Title: "Неіснуючі адреси відповідають як справжні сторінки",
+		Fix:  "Для неіснуючих адрес сервер має відповідати 404 або 410. Сторінку з підказками лишіть, але з кодом 404. Не перенаправляйте такі адреси на головну: Google вважає це прихованою помилкою 404.",
+		rows: unknownURLRows, summary: unknownURLSummary},
+	{Key: "host_variants", needs: needHosts | ownScope, Priority: issueHigh, also: []string{issueMedium, issueLow}, Title: "Сайт відкривається за кількома адресами: HTTP, HTTPS, www",
+		Fix:  "Оберіть одну основну версію, бажано HTTPS. З решти поставте постійний редирект 301 або 308 на таку саму сторінку основної версії, а не на головну.",
+		rows: hostVariantRows, summary: hostVariantSummary},
+	{Key: "canonical_multiple", needs: needMarkup, Priority: issueHigh, also: []string{issueLow}, Title: "Кілька canonical на одній сторінці",
+		Fix:   "Залиште в <head> один canonical. Найчастіше другий додає SEO-плагін або модуль поверх шаблону. Коли адреси різні, Google може проігнорувати їх усі.",
+		where: parsedPagePredicate + " AND r.checks->'canonicals' IS NOT NULL",
+		evidence: `CASE WHEN r.checks->'canonicals'->>'differ'='true' THEN 'Різні адреси:' ELSE 'Однакова адреса повторюється, разів: '||(r.checks->'canonicals'->>'count')||'.' END||E'\n'||
+			(SELECT string_agg(v,E'\n') FROM jsonb_array_elements_text(r.checks->'canonicals'->'urls') v)`,
+		priority: "CASE WHEN r.checks->'canonicals'->>'differ'='false' THEN '" + issueLow + "' END"},
+	{Key: "head_broken", needs: needMarkup, Priority: issueHigh, also: []string{issueLow}, Title: "Зайвий елемент завчасно закриває <head>",
+		Fix:   "Перенесіть цей елемент у <body>. У <head> дозволені лише title, meta, link, script, style, base, noscript і template: після будь-якого іншого тегу чи тексту Google читає решту як <body>.",
+		where: parsedPagePredicate + " AND r.checks->'head_break' IS NOT NULL", evidence: headBreakEvidence, order: "jsonb_array_length(COALESCE(r.checks->'head_break'->'lost','[]'::JSONB)) DESC,",
+		priority: "CASE WHEN r.checks->'head_break'->'lost' IS NULL THEN '" + issueLow + "' END", summary: headBreakSummary},
+	{Key: "pagination_canonical", needs: needMarkup, Priority: issueHigh, also: []string{issueMedium}, Title: "Сторінки пагінації вказують canonical на першу",
+		Fix:  "Вкажіть на кожній сторінці пагінації canonical на неї саму. Інакше Google не враховує другу й наступні сторінки, і товари з них важче знайти.",
+		rows: paginationCanonicalRows, summary: paginationCanonicalSummary},
 	{Key: "title_missing", Priority: issueHigh, Title: "Немає title",
 		Fix:   "Додайте унікальний title, який описує зміст сторінки. Орієнтир ширини — до 580 px.",
 		where: parsedPagePredicate + " AND " + resultFilters["title_missing"], evidence: "CASE WHEN r.h1_count>0 THEN 'H1: '||r.h1 END"},
@@ -112,7 +154,13 @@ var auditIssues = []auditIssue{
 	{Key: "googlebot_size", Priority: issueHigh, Title: "HTML перевищує 2 MiB",
 		Fix:   "Зменште HTML: винесіть вбудовані стилі, скрипти, SVG та дані. Google може не прочитати частину сторінки після ліміту.",
 		where: resultFilters["googlebot_size_risk"], evidence: "'HTML: '||r.html_raw_bytes||' bytes'"},
-	{Key: "main_content_js", Priority: issueMedium, Title: "Основний текст з'являється лише після JavaScript",
+	{Key: "mobile_differs", needs: needMobile | ownScope, Priority: issueHigh, also: []string{issueMedium}, Title: "Мобільна версія відрізняється від версії для комп'ютера",
+		Fix:  "Google індексує мобільну версію. Віддавайте телефону той самий текст, title, H1, canonical, robots, структуровані дані та посилання, що й комп'ютеру.",
+		rows: mobileRows, summary: mobileSummary},
+	{Key: "javascript_indexing", needs: needRendering, Priority: issueHigh, also: []string{issueMedium}, Title: "JavaScript змінює заборону індексації або canonical",
+		Fix:  "Віддавайте остаточні meta robots і canonical одразу у вихідному HTML, а не змінюйте їх скриптом. Перевірте також теги, які додає менеджер тегів або плагін.",
+		rows: javascriptIndexingRows, summary: javascriptIndexingSummary},
+	{Key: "main_content_js", needs: needRendering, Priority: issueMedium, Title: "Основний текст з'являється лише після JavaScript",
 		Fix:   "Віддавайте основний вміст у HTML сервера: SSR, попередня генерація або статична версія.",
 		where: resultFilters["main_content_js_risk"], evidence: "'Ризик: '||(r.rendering->'main_content_dependency'->>'status')"},
 	{Key: "hreflang", Priority: issueMedium, Title: "Помилки hreflang",
@@ -121,13 +169,20 @@ var auditIssues = []auditIssue{
 	{Key: "near_duplicates", Priority: issueMedium, Title: "Майже однаковий текст на кількох сторінках",
 		Fix:  "Допишіть кожній сторінці власний текст, об'єднайте їх через 301 або вкажіть canonical на головну версію. Меню та підвал у порівнянні не враховано.",
 		rows: duplicateIssueRows},
+	{Key: "snippet_blocked", needs: needMarkup, Priority: issueMedium, also: []string{issueLow}, Title: "Google заборонено показувати текст сторінки",
+		Fix:   "Якщо заборона не свідома, приберіть nosnippet або max-snippet:0 з meta robots чи X-Robots-Tag, а data-nosnippet залиште лише на службових фрагментах. Без тексту Google показує порожній опис і не бере сторінку у відповіді AI Overviews та AI Mode.",
+		where: snippetBlockedWhere, evidence: snippetBlockedEvidence, priority: "CASE WHEN NOT (" + snippetFullBan + " OR " + snippetMostText + ") THEN '" + issueLow + "' END",
+		summary: snippetBlockedSummary},
+	{Key: "ai_search_blocked", Priority: issueMedium, Title: "Пошуковим ШІ-ботам закрито доступ",
+		Fix:  "Дозвольте цим ботам сторінки, які мають знаходити в ChatGPT, Perplexity, Claude та Google. Заборона ботів для навчання моделей (GPTBot, ClaudeBot, Google-Extended) на пошук не впливає, тому її можна залишити.",
+		rows: aiSearchBlockedRows, summary: aiSearchBlockedSummary},
 	{Key: "thin_content", Priority: issueMedium, Title: "Мало власного тексту",
 		Fix:   "Додайте корисний опис саме цієї сторінки або закрийте її від індексації, якщо вона службова. Меню, підвал та інші спільні блоки не враховано.",
 		where: resultFilters["thin_content"], evidence: "'Власних слів: '||COALESCE(" + issueOwnWords + ",r.word_count)||CASE WHEN " + issueOwnWords + " IS NOT NULL THEN ' (усього на сторінці: '||r.word_count||')' ELSE '' END", order: "COALESCE(" + issueOwnWords + ",r.word_count),"},
 	{Key: "slow_response", Priority: issueMedium, Title: "Сервер відповідає довше за секунду",
 		Fix:   "Увімкніть кеш сторінок, перевірте повільні запити до бази та потужність хостингу. Час виміряно без навантаження від аудитора.",
 		where: resultFilters["slow_response"], evidence: "'Перший байт: '||COALESCE(r.geo_signals->'http'->>'calm_ms',r.geo_signals->'http'->>'response_ms')||' мс'||CASE WHEN r.geo_signals->'http'->>'calm_ms' IS NOT NULL THEN ' без навантаження; '||(r.geo_signals->'http'->>'response_ms')||' мс під час обходу' ELSE '' END", order: "COALESCE((r.geo_signals->'http'->>'calm_ms')::BIGINT,(r.geo_signals->'http'->>'response_ms')::BIGINT) DESC,"},
-	{Key: "broken_external", Priority: issueMedium, Title: "Не відкриваються адреси інших сайтів",
+	{Key: "broken_external", needs: needResources, Priority: issueMedium, Title: "Не відкриваються адреси інших сайтів",
 		Fix:  "Замініть адресу на робочу або приберіть посилання, скрипт чи картинку.",
 		rows: resourceIssueRows("x.state='broken' AND NOT x.internal")},
 	{Key: "title_duplicate", Priority: issueMedium, Title: "Однаковий title на кількох сторінках",
@@ -142,13 +197,13 @@ var auditIssues = []auditIssue{
 	{Key: "soft_404", Priority: issueMedium, Title: "Можливий soft 404",
 		Fix:   "Перевірте сторінку вручну: якщо вмісту немає, сервер має повертати 404 або 410, а не 200.",
 		where: resultFilters["possible_soft_404"], evidence: "concat_ws(' / ',NULLIF(r.title,''),CASE WHEN r.h1_count>0 THEN r.h1 END)"},
-	{Key: "redirect_links", Priority: issueMedium, Title: "Внутрішні посилання ведуть через редирект",
+	{Key: "redirect_links", needs: needGraph, Priority: issueMedium, Title: "Внутрішні посилання ведуть через редирект",
 		Fix:   "Замініть адреси в посиланнях на кінцеві.",
 		where: resultFilters["redirects"] + " AND " + issueLinked, evidence: "'Веде на: '||COALESCE(r.redirect_url,'')||E'\\n'||" + issueLinkSources, order: "n.internal_inlinks_count DESC,"},
-	{Key: "robots_blocked", Priority: issueMedium, Title: "Сторінку заблоковано robots.txt",
+	{Key: "robots_blocked", needs: needResults, Priority: issueMedium, Title: "Сторінку заблоковано robots.txt",
 		Fix:   "Перевірте, чи заборона свідома. Блокування robots.txt не гарантує відсутності в індексі: для цього потрібен noindex на доступній сторінці.",
 		where: resultFilters["robots_blocked"], evidence: issueInlinks},
-	{Key: "orphan", Priority: issueMedium, Title: "Є в sitemap, але внутрішніх посилань не знайдено",
+	{Key: "orphan", needs: needGraph | needSitemap, Priority: issueMedium, Title: "Є в sitemap, але внутрішніх посилань не знайдено",
 		Fix:   "Додайте посилання з відповідних розділів або приберіть застарілу адресу із sitemap. За неповного обходу спершу збільште ліміт сторінок.",
 		where: resultFilters["orphan_candidates"] + " AND r.status_code=200", evidence: "''"},
 	{Key: "viewport_missing", Priority: issueMedium, Title: "Немає meta viewport",
@@ -187,34 +242,51 @@ var auditIssues = []auditIssue{
 	{Key: "canonical_other", Priority: issueLow, Title: "Canonical вказує на іншу сторінку",
 		Fix:   "Перевірте намір: така сторінка просить індексувати іншу адресу замість себе.",
 		where: resultFilters["canonical_other"], evidence: "r.canonical_url"},
-	{Key: "deep_page", Priority: issueLow, Title: "Понад 3 кліки від старту",
+	{Key: "deep_page", needs: needGraph, Priority: issueLow, Title: "Понад 3 кліки від старту",
 		Fix:   "Додайте посилання на важливі сторінки з головної або розділів.",
 		where: resultFilters["deep_pages"], evidence: "'Кліків: '||n.crawl_depth"},
-	{Key: "not_checked", Priority: issueLow, Title: "Не вдалося перевірити",
+	{Key: issueNotChecked, needs: needResults, Priority: issueLow, Title: "Не вдалося перевірити",
 		Fix: "Це не підтверджена помилка сайту. Повторіть перевірку сторінки. За bot_challenge додайте IP-адресу аудитора у винятки захисту сайту, наприклад Cloudflare.",
 		where: "r.scan_status='failed' AND r.error_code IN ('" + errorCodeRateLimited + "','" + errorCodeBotChallenge + "','" + errorCodeStorageRejected + "','" + errorCodeResponseParseFailed + "','" +
 			errorCodeMissingContentType + "','" + errorCodeInvalidTargetURL + "','" + errorCodeRequestCreationFailed + "','" + errorCodeInternal + "')",
 		evidence: "r.error_code||': '||r.error_message"},
 }
 
+func (i auditIssue) has(priority string) bool {
+	return i.Priority == priority || slices.Contains(i.also, priority)
+}
+
+const issueNotChecked = "not_checked"
+
 type auditIssueRow struct {
 	TargetID int64
 	URL      string
 	HTTP     string
 	Evidence string
+	Priority string
 }
 
 func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue auditIssue, visit func(auditIssueRow) error) error {
 	if issue.rows != nil {
 		if err := issue.rows(ctx, q, id, func(row auditIssueRow) error {
 			row.URL, row.Evidence = redactURL(row.URL), redactText(row.Evidence)
+			if row.Priority == "" {
+				row.Priority = issue.Priority
+			}
+			if !issue.has(row.Priority) {
+				return fmt.Errorf("unexpected priority %q", row.Priority)
+			}
 			return visit(row)
 		}); err != nil {
 			return fmt.Errorf("read audit issue %s: %w", issue.Key, err)
 		}
 		return nil
 	}
-	rows, err := q.Query(ctx, `SELECT r.target_id,r.safe_url,r.status_code,LEFT(COALESCE((`+issue.evidence+`)::TEXT,''),2000)
+	priority := issue.priority
+	if priority == "" {
+		priority = "NULL"
+	}
+	rows, err := q.Query(ctx, `SELECT r.target_id,r.safe_url,r.status_code,LEFT(COALESCE((`+issue.evidence+`)::TEXT,''),2000),COALESCE((`+priority+`)::TEXT,'`+issue.Priority+`')
 		FROM audit_results r LEFT JOIN audit_site_nodes n ON n.run_id=r.run_id AND n.target_id=r.target_id
 		LEFT JOIN audit_site_crawls sc ON sc.run_id=r.run_id
 		WHERE r.run_id=$1 AND (`+issue.where+`) ORDER BY `+issue.order+`r.target_id`, id)
@@ -225,12 +297,15 @@ func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue audit
 	for rows.Next() {
 		var row auditIssueRow
 		var code *int
-		if err = rows.Scan(&row.TargetID, &row.URL, &code, &row.Evidence); err != nil {
+		if err = rows.Scan(&row.TargetID, &row.URL, &code, &row.Evidence, &row.Priority); err != nil {
 			return fmt.Errorf("scan audit issue %s: %w", issue.Key, err)
 		}
 		row.URL, row.Evidence = redactURL(row.URL), redactText(row.Evidence)
 		if code != nil {
 			row.HTTP = strconv.Itoa(*code)
+		}
+		if !issue.has(row.Priority) {
+			return fmt.Errorf("audit issue %s: unexpected priority %q", issue.Key, row.Priority)
 		}
 		if err = visit(row); err != nil {
 			return err
@@ -251,11 +326,20 @@ func writeIssuesCSV(ctx context.Context, w io.Writer, q reportQuerier, id string
 	if err := writer.Write([]string{"Пріоритет", "Проблема", "URL", "HTTP", "Деталі", "Рекомендація", "Код проблеми", "Target ID"}); err != nil {
 		return err
 	}
-	for _, issue := range auditIssues {
-		if err := visitIssueRows(ctx, q, id, issue, func(row auditIssueRow) error {
-			return writer.Write([]string{issuePriorityLabel(issue.Priority), issue.Title, safeCSVCell(row.URL), row.HTTP, safeCSVCell(row.Evidence), issue.Fix, issue.Key, strconv.FormatInt(row.TargetID, 10)})
-		}); err != nil {
-			return err
+	// Рядки однієї перевірки можуть мати різну серйозність, а файл читають згори.
+	for _, priority := range issuePriorities {
+		for _, issue := range auditIssues {
+			if !issue.has(priority.Key) {
+				continue
+			}
+			if err := visitIssueRows(ctx, q, id, issue, func(row auditIssueRow) error {
+				if row.Priority != priority.Key {
+					return nil
+				}
+				return writer.Write([]string{issuePriorityLabel(row.Priority), issue.Title, safeCSVCell(row.URL), row.HTTP, safeCSVCell(row.Evidence), issue.Fix, issue.Key, strconv.FormatInt(row.TargetID, 10)})
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	writer.Flush()
@@ -264,6 +348,9 @@ func writeIssuesCSV(ctx context.Context, w io.Writer, q reportQuerier, id string
 
 type auditIssueGroup struct {
 	auditIssue
+	// Anchor відрізняє групи однієї перевірки з різною серйозністю.
+	Anchor        string
+	Summary       string
 	PriorityLabel string
 	Count         int
 	Hidden        int
@@ -284,6 +371,8 @@ type auditIssuesReport struct {
 	Notice    *siteNotice
 	Totals    []auditIssueTotal
 	Groups    []auditIssueGroup
+	Checks    []auditCheck
+	States    []auditCheckTotal
 }
 
 func loadIssuesReport(ctx context.Context, q reportQuerier, run webRun) (auditIssuesReport, error) {
@@ -295,32 +384,57 @@ func loadIssuesReport(ctx context.Context, q reportQuerier, run webRun) (auditIs
 	if report.Notice, err = loadSiteNotice(ctx, q, run.ID); err != nil {
 		return report, err
 	}
+	facts, err := loadCheckFacts(ctx, q, run.ID)
+	if err != nil {
+		return report, err
+	}
+	found := map[string][]auditIssueGroup{}
+	for _, issue := range auditIssues {
+		groups := map[string]*auditIssueGroup{}
+		count := 0
+		if err = visitIssueRows(ctx, q, run.ID, issue, func(row auditIssueRow) error {
+			group := groups[row.Priority]
+			if group == nil {
+				group = &auditIssueGroup{auditIssue: issue, PriorityLabel: issuePriorityLabel(row.Priority), Anchor: issue.Key}
+				group.Priority = row.Priority
+				if row.Priority != issue.Priority {
+					group.Anchor += "-" + row.Priority
+				}
+				groups[row.Priority] = group
+			}
+			count++
+			group.Count++
+			if len(group.Rows) < maxIssueRowsInHTML {
+				group.Rows = append(group.Rows, row)
+			}
+			return nil
+		}); err != nil {
+			return report, err
+		}
+		check, err := describeCheck(ctx, q, run.ID, issue, count, facts)
+		if err != nil {
+			return report, err
+		}
+		// Збій самого запиту — не перевірка сайту, тому в переліку перевірок його немає.
+		if issue.Key != issueNotChecked {
+			report.Checks = append(report.Checks, check)
+		}
+		for priority, group := range groups {
+			group.Hidden = group.Count - len(group.Rows)
+			group.Summary = check.Summary
+			found[priority] = append(found[priority], *group)
+		}
+	}
 	for _, priority := range issuePriorities {
 		total := auditIssueTotal{Key: priority.Key, Label: priority.Label}
-		for _, issue := range auditIssues {
-			if issue.Priority != priority.Key {
-				continue
-			}
-			group := auditIssueGroup{auditIssue: issue, PriorityLabel: priority.Label}
-			if err = visitIssueRows(ctx, q, run.ID, issue, func(row auditIssueRow) error {
-				group.Count++
-				if len(group.Rows) < maxIssueRowsInHTML {
-					group.Rows = append(group.Rows, row)
-				}
-				return nil
-			}); err != nil {
-				return report, err
-			}
-			if group.Count == 0 {
-				continue
-			}
-			group.Hidden = group.Count - len(group.Rows)
+		for _, group := range found[priority.Key] {
 			total.Issues++
 			total.Pages += group.Count
 			report.Groups = append(report.Groups, group)
 		}
 		report.Totals = append(report.Totals, total)
 	}
+	report.States = checkTotals(report.Checks)
 	return report, nil
 }
 
@@ -336,6 +450,7 @@ main{max-width:1160px;margin:0 auto;padding:32px 24px 64px}h1{font-size:26px;mar
 .label{font-size:12px;font-weight:650}.critical .label{color:var(--critical)}.high .label{color:var(--high)}.medium .label{color:var(--medium)}.low .label{color:var(--low)}
 table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px;table-layout:fixed}th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}th{color:var(--muted);font-weight:600}
 td.detail{white-space:pre-wrap}col.http{width:64px}a{color:inherit}.fix{margin:8px 0 0}nav table{background:#fff;border:1px solid var(--line)}nav col.count{width:90px}nav col.priority{width:120px}
+table.checks{background:#fff;border:1px solid var(--line)}col.state{width:170px}.passed .label{color:#1d6b45}.failed .label{color:var(--critical)}.insufficient .label{color:var(--muted)}
 @media(max-width:640px){main{padding:20px 14px 40px}}@media print{body{background:#fff}main{max-width:none;padding:0}.issue{break-inside:auto}}
 </style></head><body><main>
 <h1>Список SEO-проблем</h1>
@@ -347,13 +462,17 @@ td.detail{white-space:pre-wrap}col.http{width:64px}a{color:inherit}.fix{margin:8
 {{with .Coverage}}{{if .Partial}}<p class="note">Перевірено не весь сайт{{if .Reasons}}: {{range $i, $reason := .Reasons}}{{if $i}}; {{end}}{{$reason}}{{end}}{{end}}. На неперевірених сторінках можуть бути інші проблеми.</p>{{end}}{{end}}
 <div class="totals">{{range .Totals}}<div class="{{.Key}}"><span class="label">{{.Label}} пріоритет</span><strong>{{.Issues}}</strong><span class="muted">типів проблем · випадків: {{.Pages}}</span></div>{{end}}</div>
 {{if .Groups}}<nav aria-label="Перелік проблем"><table><colgroup><col class="priority"><col><col class="count"></colgroup><thead><tr><th>Пріоритет</th><th>Проблема</th><th>URL</th></tr></thead><tbody>
-{{range .Groups}}<tr class="{{.Priority}}"><td><span class="label">{{.PriorityLabel}}</span></td><td><a href="#{{.Key}}">{{.Title}}</a></td><td>{{.Count}}</td></tr>{{end}}</tbody></table></nav>
+{{range .Groups}}<tr class="{{.Priority}}"><td><span class="label">{{.PriorityLabel}}</span></td><td><a href="#{{.Anchor}}">{{.Title}}</a></td><td>{{.Count}}</td></tr>{{end}}</tbody></table></nav>
 <h2>Що виправити</h2>
-{{range .Groups}}<section class="issue {{.Priority}}" id="{{.Key}}"><span class="label">{{.PriorityLabel}} пріоритет · {{.Count}} URL</span><h3>{{.Title}}</h3><p class="fix">{{.Fix}}</p>
+{{range .Groups}}<section class="issue {{.Priority}}" id="{{.Anchor}}"><span class="label">{{.PriorityLabel}} пріоритет · {{.Count}} URL</span><h3>{{.Title}}</h3>{{if .Summary}}<p class="fix"><strong>{{.Summary}}</strong></p>{{end}}<p class="fix">{{.Fix}}</p>
 <table><colgroup><col><col class="http"><col></colgroup><thead><tr><th>URL</th><th>HTTP</th><th>Деталі</th></tr></thead><tbody>
 {{range .Rows}}<tr><td>{{.URL}}</td><td>{{if .HTTP}}{{.HTTP}}{{else}}—{{end}}</td><td class="detail">{{if .Evidence}}{{.Evidence}}{{else}}—{{end}}</td></tr>{{end}}</tbody></table>
 {{if .Hidden}}<p class="muted">Показано перші {{len .Rows}} URL. Ще {{.Hidden}} — у CSV-списку проблем.</p>{{end}}</section>{{end}}
 {{else}}<p class="note">Серед перевірених сторінок проблем із цього переліку не знайдено.</p>{{end}}
+<h2 id="checks">Усі перевірки: {{len .Checks}}</h2>
+<p class="muted">{{range $i, $s := .States}}{{if $i}}; {{end}}{{$s.Label}}: {{$s.Count}}{{end}}. «Недостатньо даних» означає, що відсутність знахідок ще не доводить відсутність проблеми.</p>
+<table class="checks"><colgroup><col><col class="state"><col></colgroup><thead><tr><th>Перевірка</th><th>Стан</th><th>Пояснення</th></tr></thead><tbody>
+{{range .Checks}}<tr class="{{.State}}"><td>{{.Title}}</td><td><span class="label">{{.StateLabel}}</span></td><td>{{.Detail}}</td></tr>{{end}}</tbody></table>
 <p class="muted">Пріоритети — робочий порядок, а не оцінка Google. Перед змінами перевірте намір для noindex, canonical і robots.txt: частина таких налаштувань може бути свідомою. Створено {{.Generated}}.</p>
 </main></body></html>
 `))

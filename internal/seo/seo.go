@@ -172,8 +172,14 @@ func parsePage(resp *http.Response, targetURL string, maxBodyBytes, maxTokenByte
 		data.comparison = parser.comparison
 	}
 
+	started := false
 	for {
 		tokenType := tokenizer.Next()
+		lines := 0
+		if parser.documentPhase == documentPhaseHead {
+			// Номер рядка потрібен лише до кінця <head>.
+			lines = bytes.Count(tokenizer.Raw(), []byte("\n"))
+		}
 		switch tokenType {
 		case html.ErrorToken:
 			if rawBody.bytesRead > maxBodyBytes {
@@ -190,7 +196,11 @@ func parsePage(resp *http.Response, targetURL string, maxBodyBytes, maxTokenByte
 			}
 			return data, fmt.Errorf("tokenize HTML: %w", tokenErr)
 		case html.TextToken:
-			parser.handleText(tokenizer.Text())
+			text := tokenizer.Text()
+			if !started {
+				text = trimBOM(text)
+			}
+			parser.handleText(text)
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, hasAttributes := tokenizer.TagName()
 			attributes := readTagAttributes(tokenizer, hasAttributes)
@@ -202,6 +212,8 @@ func parsePage(resp *http.Response, targetURL string, maxBodyBytes, maxTokenByte
 			name, _ := tokenizer.TagName()
 			parser.handleEndTag(name)
 		}
+		started = true
+		parser.head.line += lines
 	}
 }
 
@@ -346,6 +358,8 @@ type pageParser struct {
 	imagesEmptyAlt     int
 	microdata, rdfa    markupTypes
 	schemaVocab        bool
+	noSnippet          noSnippetRegion
+	head               headState
 }
 
 type documentPhase uint8
@@ -392,11 +406,16 @@ func (p *pageParser) handleStartTag(name []byte, attributes tagAttributes) {
 	}
 	if p.documentPhase == documentPhaseHead && p.shadowRootDepth == 0 && startsBodyContent(name) {
 		p.documentPhase = documentPhaseBody
+		if !bytes.Equal(name, []byte("body")) && !bytes.Equal(name, []byte("frameset")) {
+			p.head.breakAt("<"+string(name)+">", 0)
+		}
 	}
+	p.lostElement(name, attributes)
 	p.geoStart(name, attributes)
 	p.comparisonStart(name, attributes)
 	p.collectHreflang(name, attributes)
 	p.collectChecks(name, attributes)
+	p.noSnippet.start(name, attributes.dataNoSnippet)
 
 	switch {
 	case bytes.Equal(name, []byte("title")):
@@ -435,9 +454,13 @@ func (p *pageParser) handleStartTag(name []byte, attributes tagAttributes) {
 			p.setDocumentBase(attributes.href)
 		}
 	case bytes.Equal(name, []byte("link")):
-		if p.inDocumentHead() && !p.canonicalSeen &&
-			attributes.hasRel && attributes.hasHref &&
-			hasTokenFold(attributes.rel, []byte("canonical")) {
+		if !p.inDocumentHead() || !attributes.hasRel || !attributes.hasHref || !hasTokenFold(attributes.rel, []byte("canonical")) {
+			return
+		}
+		if len(p.head.canonicals) < maxCanonicals && len(bytes.TrimSpace(attributes.href)) <= StorageURLMaxRunes {
+			p.head.canonicals = append(p.head.canonicals, strings.TrimSpace(string(attributes.href)))
+		}
+		if !p.canonicalSeen {
 			p.canonicalSeen = true
 			p.canonicalSource = strings.TrimSpace(string(attributes.href))
 			p.data.CanonicalURL, p.data.CanonicalURLTruncated, p.data.CanonicalURLOriginalLength =
@@ -634,8 +657,9 @@ func (p *pageParser) handleText(text []byte) {
 	}
 	if p.documentPhase == documentPhaseHead && p.shadowRootDepth == 0 &&
 		!p.collectTitle && p.ignoredTitleDepth == 0 && p.ignoredTextDepth == 0 &&
-		len(bytes.TrimSpace(text)) > 0 {
+		!isHTMLSpace(text) {
 		p.documentPhase = documentPhaseBody
+		p.head.breakAt(headTextLabel(text), leadingLines(text))
 	}
 	if p.collectTitle {
 		p.title.Write(text)
@@ -647,6 +671,9 @@ func (p *pageParser) handleText(text []byte) {
 	if p.documentPhase == documentPhaseBody && !p.collectTitle &&
 		p.ignoredTextDepth == 0 && p.ignoredTitleDepth == 0 {
 		p.bodyWordCounter.Write(text)
+		if p.noSnippet.depth > 0 {
+			p.noSnippet.words.Write(text)
+		}
 		if p.comparison != nil {
 			_, _ = p.comparison.text.Write(text)
 			p.comparison.sample.Write(text)
@@ -676,6 +703,8 @@ func (p *pageParser) handleEndTag(name []byte) {
 		p.textBoundary(name)
 	}
 	p.geo.end(name)
+	p.noSnippet.end(name)
+	p.head.endTag(name)
 	if p.comparison != nil && bytes.Equal(name, []byte("script")) {
 		p.comparison.jsonActive = false
 	}
@@ -720,6 +749,7 @@ func (p *pageParser) textBoundary(name []byte) {
 		p.linkCollector.anchor.Write(space)
 	}
 	p.bodyWordCounter.Write(space)
+	p.noSnippet.words.Write(space)
 	if p.comparison != nil {
 		if p.comparisonH1Depth > 0 {
 			p.comparison.h1.Write(space)

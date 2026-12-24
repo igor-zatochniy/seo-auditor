@@ -17,8 +17,13 @@ const (
 	maxMarkupTypes         = 32
 )
 
+// ChecksVersion зростає, коли розбір HTML збирає нові дані. Старіші результати не
+// доводять, що проблеми немає.
+const ChecksVersion = 2
+
 // PageChecks — перевірки, для яких не потрібні окремі колонки результату.
 type PageChecks struct {
+	Version        int              `json:"version,omitempty"`
 	ContentType    string           `json:"content_type,omitempty"`
 	ContentLength  *int64           `json:"content_length,omitempty"`
 	ImagesEmptyAlt int              `json:"images_empty_alt"`
@@ -26,6 +31,11 @@ type PageChecks struct {
 	RDFa           []string         `json:"rdfa,omitempty"`
 	Security       *SecurityHeaders `json:"security,omitempty"`
 	Own            *OwnContent      `json:"own,omitempty"`
+	// NoSnippetWords — слова всередині data-nosnippet, які Google не показує у видачі.
+	NoSnippetWords int         `json:"nosnippet_words,omitempty"`
+	HeadBreak      *HeadBreak  `json:"head_break,omitempty"`
+	Canonicals     *Canonicals `json:"canonicals,omitempty"`
+	Pagination     *Pagination `json:"pagination,omitempty"`
 }
 
 // SecurityHeaders показує лише наявність заголовків, а не якість їхніх правил.
@@ -146,6 +156,35 @@ func (p *pageParser) collectChecks(name []byte, a tagAttributes) {
 	}
 }
 
+// noSnippetRegion рахує текст, який автор закрив атрибутом data-nosnippet. Google
+// враховує його лише на div, span і section.
+type noSnippetRegion struct {
+	tag   string
+	depth int
+	words wordCounter
+}
+
+func (r *noSnippetRegion) start(name []byte, marked bool) {
+	switch {
+	case r.depth > 0:
+		if string(name) == r.tag {
+			r.depth++
+		}
+	case marked:
+		switch string(name) {
+		case "div", "span", "section":
+			r.tag, r.depth = string(name), 1
+			r.words.Write([]byte(" "))
+		}
+	}
+}
+
+func (r *noSnippetRegion) end(name []byte) {
+	if r.depth > 0 && string(name) == r.tag {
+		r.depth--
+	}
+}
+
 func (p *pageParser) addResource(raw []byte, kind string) {
 	value := strings.TrimSpace(string(raw))
 	if !p.collectLinks || value == "" || len(value) > MaxDiscoveredURLBytes || len(p.data.Resources) >= MaxDiscoveredResources || p.documentBaseURL == nil {
@@ -180,5 +219,7 @@ func (p *pageParser) addResource(raw []byte, kind string) {
 func (p *pageParser) finishChecks() {
 	p.geo.pageText.Boundary()
 	p.data.PageText = &p.geo.pageText
-	p.data.Checks = &PageChecks{ImagesEmptyAlt: p.imagesEmptyAlt, Microdata: p.microdata.sorted(), RDFa: p.rdfa.sorted()}
+	p.data.Checks = &PageChecks{Version: ChecksVersion, NoSnippetWords: p.noSnippet.words.Count(),
+		HeadBreak: p.head.result(), Canonicals: p.canonicalSet(), Pagination: p.pagination(),
+		ImagesEmptyAlt: p.imagesEmptyAlt, Microdata: p.microdata.sorted(), RDFa: p.rdfa.sorted()}
 }

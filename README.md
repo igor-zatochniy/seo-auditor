@@ -25,7 +25,7 @@ Compose додає IPv4/IPv6 egress firewall окремо від Go SSRF-validat
 
 Образ БД використовує PostgreSQL **16.16**. Перед оновленням наявного volume створіть backup та перевірте [примітки до релізу, зокрема рекомендації REINDEX для потенційно уражених індексів](https://www.postgresql.org/docs/release/16.16/). Автоматичне видалення даних або REINDEX не виконується.
 
-Основний локальний runtime: **Docker Compose**. Поточний binary потребує схеми PostgreSQL **49**; перед оновленням наявної БД створіть backup.
+Основний локальний runtime: **Docker Compose**. Поточний binary потребує схеми PostgreSQL **51**; перед оновленням наявної БД створіть backup.
 
 ## Планові аудити та моніторинг змін
 
@@ -39,6 +39,7 @@ Site Crawl має **Повноту обходу**: окремий реєстр �
 
 ### Нові локальні перевірки
 
+- **50 перевірок із трьома станами:** «є проблеми», «пройдено», «недостатньо даних». Останній стан не дає назвати сайт справним, коли аудит не дійшов до потрібних сторінок. [Повний перелік, умови та межі](docs/problem-checks.md).
 - **DOM-обхід:** опційний Site Crawl через HTML + rendered `<a href>`, з provenance посилань та bounded діагностикою ресурсів.
 - **URL-маршрути:** redirect/canonical chains, cycles, target HTTP/noindex, HTML/HTTP conflicts та source pages у зібраному графі.
 - **Польові CWV:** опційний безкоштовний CrUX, p75 LCP/INP/CLS, PHONE/DESKTOP, явні url/origin scope, consent, cache та історія. Ключ налаштовується лише локально.
@@ -271,6 +272,7 @@ API використовує той самий захист сесії та Orig
 - `GET /api/audits/{id}/resources?filter=broken|redirect|unverified|internal|external&after=<cursor>`: перевірені картинки, файли та зовнішні посилання, 50 на сторінку.
 - `POST /api/audits/{id}/cancel`, `/resume`, `/continue-redirect`: JSON `{}`. `continue-redirect` створює новий Site Crawl з адреси іншого сайту, на яку перенаправляє стартовий URL.
 - `GET /api/audits/{id}/export/html`, `/export/csv`: повний потоковий експорт завершеного run.
+- `GET /api/audits/{id}/checks`: стан кожної з 50 перевірок — `failed`, `passed` або `insufficient` (недостатньо даних) — із поясненням.
 - `GET /api/audits/{id}/export/issues-html`, `/export/issues-csv`: список проблем із пріоритетами, доказами та рекомендаціями. HTML показує до 200 URL на проблему, CSV — усі.
 
 API потребує bearer token або session cookie. Змінюючі запити додатково потребують same-origin `Origin`, `Content-Type: application/json` та `X-SEO-Auditor-Request: 1`. Немає permissive CORS, зовнішніх assets, CDN або frontend build chain.
@@ -442,7 +444,7 @@ Docker Compose
 │   ├── 012_serp_pixel_metrics.sql
 │   ├── 013_html_size.sql
 │   ├── 014_site_crawl.sql
-│   └── … до 049_page_checks_and_resources.sql
+│   └── … до 051_search_pages.sql
 ├── internal/
 │   ├── config/
 │   ├── crawler/
@@ -458,6 +460,13 @@ Docker Compose
 ├── go.sum
 ├── LICENSE
 ├── audit_issues.go
+├── audit_issue_*.go
+├── audit_checks.go
+├── site_probe.go
+├── site_unknown_urls.go
+├── site_hosts.go
+├── site_mobile.go
+├── search_pages.go
 ├── audit_models.go
 ├── audit_results.go
 ├── audit_stream.go

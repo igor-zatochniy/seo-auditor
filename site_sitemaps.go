@@ -263,6 +263,7 @@ func initializeSiteSitemaps(ctx context.Context, pool *pgxpool.Pool, cfg Config,
 	seen := make(map[string]bool)
 	seeds := make(map[string]bool)
 	seedBytes := 0
+	var variants []sitemapVariant
 	state, warning := "done", ""
 	if robotsErr != nil {
 		state = "partial"
@@ -324,6 +325,8 @@ func initializeSiteSitemaps(ctx context.Context, pool *pgxpool.Pool, cfg Config,
 						reason = inventoryExcluded
 					}
 					known = append(known, inventoryURL(cfg, u, 2, reason))
+				} else if err == nil {
+					variants = countSitemapVariant(variants, site, u, origin)
 				}
 			}
 			if err := withDBMutationRetry(ctx, cfg, "capture_sitemap_inventory", func(qctx context.Context) error {
@@ -370,6 +373,11 @@ func initializeSiteSitemaps(ctx context.Context, pool *pgxpool.Pool, cfg Config,
 		warning = "Досягнуто ліміт читання sitemap або пам'яті кандидатів; перелік може бути неповним"
 	}
 	ctx = parentCtx
+	if len(variants) > 0 {
+		if err := saveSiteCheck(ctx, pool, cfg, "sitemap_variants", variants); err != nil {
+			return err
+		}
+	}
 	// HTML links (including pagination) get the budget first. Raw seed URLs remain transient.
 	site.sitemapCandidates = sortedSitemapCandidates(seeds)
 	err := withDBMutationRetry(ctx, cfg, "complete_sitemap_discovery", func(qctx context.Context) error {

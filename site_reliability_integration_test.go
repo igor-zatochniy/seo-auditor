@@ -129,8 +129,12 @@ func TestSiteCrawlFollowsSameSiteRedirect(t *testing.T) {
 	port = hostFixture(t, map[string]http.HandlerFunc{
 		"kts.test": redirect,
 		"www.kts.test": func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/" {
+			if r.URL.Path == "/" && !comparesVersions(r) {
 				rootHits.Add(1)
+			}
+			if strings.HasPrefix(r.URL.Path, "/seo-auditor-") {
+				http.NotFound(w, r)
+				return
 			}
 			switch r.URL.Path {
 			case "/robots.txt":
