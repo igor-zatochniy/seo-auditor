@@ -32,7 +32,10 @@ func TestCoverageRetainsURLsBeyondCrawlLimits(t *testing.T) {
 			w.Header().Set("Content-Type", "text/html")
 			fmt.Fprint(w, `<head><title>A</title></head><body>Page A</body>`)
 		default:
-			forbidden.Add(1)
+			// Вигадані адреси перевіряють відповідь 404, а не обходять сайт.
+			if !strings.HasPrefix(r.URL.Path, "/seo-auditor-") {
+				forbidden.Add(1)
+			}
 			http.NotFound(w, r)
 		}
 	}))

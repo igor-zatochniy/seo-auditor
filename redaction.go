@@ -238,6 +238,23 @@ func sanitizeSEODataForStorage(data SEOData) SEOData {
 		}
 		data.International = &copy
 	}
+	if data.Checks != nil {
+		copy := *data.Checks
+		if copy.Canonicals != nil {
+			set := *copy.Canonicals
+			set.URLs = append([]string(nil), set.URLs...)
+			for i := range set.URLs {
+				set.URLs[i] = sanitizeGEOTextForStorage(redactURL(set.URLs[i]), 1024)
+			}
+			copy.Canonicals = &set
+		}
+		if copy.HeadBreak != nil {
+			head := *copy.HeadBreak
+			head.Element = sanitizeGEOTextForStorage(head.Element, 100)
+			copy.HeadBreak = &head
+		}
+		data.Checks = &copy
+	}
 	if data.Rendering != nil {
 		data.Rendering.Sanitize(func(v string) string { return sanitizeGEOTextForStorage(v, 8192) }, redactURL)
 	}

@@ -174,47 +174,67 @@ func diagnosticRows(rows pgx.Rows) ([]map[string]any, error) {
 	return items, rows.Err()
 }
 
-func parseCoverageCSV(ctx context.Context, cfg Config, origin, raw string, important bool) ([]inventoryRecord, error) {
+// csvColumn шукає колонку за назвою: інтерфейс Search Console перекладає заголовки.
+func csvColumn(header []string, names ...string) int {
+	for i, title := range header {
+		value := strings.ToLower(strings.TrimSpace(title))
+		for _, name := range names {
+			if value == name {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func parseCoverageCSV(ctx context.Context, cfg Config, origin, raw string, important bool) (records []inventoryRecord, skipped int, err error) {
 	if len(raw) > 2<<20 {
-		return nil, fmt.Errorf("розмір перевищує 2 МіБ")
+		return nil, 0, fmt.Errorf("розмір перевищує 2 МіБ")
 	}
 	reader := csv.NewReader(strings.NewReader(strings.TrimPrefix(raw, "\ufeff")))
 	header, e := reader.Read()
 	if e != nil {
-		return nil, fmt.Errorf("потрібен CSV із колонкою Page, URL або Сторінка")
+		return nil, 0, fmt.Errorf("потрібен CSV із колонкою Page, URL або Сторінка")
 	}
 	column := -1
 	for i, h := range header {
 		switch strings.ToLower(strings.TrimSpace(h)) {
-		case "page", "url", "сторінка", "сторінки", "top pages", "популярні сторінки":
+		case "page", "url", "сторінка", "сторінки", "top pages", "популярні сторінки", "найпопулярніші сторінки", "страница", "страницы", "популярные страницы", "самые популярные страницы":
 			if column >= 0 {
-				return nil, fmt.Errorf("повторна колонка URL")
+				return nil, 0, fmt.Errorf("повторна колонка URL")
 			}
 			column = i
 		}
 	}
 	if column < 0 {
-		return nil, fmt.Errorf("відсутня колонка Page, URL або Сторінка")
+		return nil, 0, fmt.Errorf("відсутня колонка Page, URL або Сторінка")
 	}
+	clicks := csvColumn(header, "clicks", "кліки", "кліків", "клики")
+	impressions := csvColumn(header, "impressions", "покази", "показів", "показы")
 	result := []inventoryRecord{}
 	seen := map[string]bool{}
 	for line := 2; line <= 5002; line++ {
 		if e = ctx.Err(); e != nil {
-			return nil, e
+			return nil, 0, e
 		}
 		row, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("некоректний CSV, рядок %d", line)
+			return nil, 0, fmt.Errorf("некоректний CSV, рядок %d", line)
 		}
 		if line == 5002 {
-			return nil, fmt.Errorf("не більше 5000 рядків; усічення не виконується")
+			return nil, 0, fmt.Errorf("не більше 5000 рядків; усічення не виконується")
 		}
 		u, o, err := normalizeSiteURL(strings.TrimSpace(row[column]), cfg.AllowPrivateTargets)
-		if err != nil || o != origin {
-			return nil, fmt.Errorf("рядок %d: URL має належати origin аудиту", line)
+		if err != nil {
+			return nil, 0, fmt.Errorf("рядок %d: некоректний URL", line)
+		}
+		if o != origin {
+			// Ресурс-домен у Search Console містить і піддомени, і старий http.
+			skipped++
+			continue
 		}
 		if seen[u] {
 			continue
@@ -222,12 +242,28 @@ func parseCoverageCSV(ctx context.Context, cfg Config, origin, raw string, impor
 		seen[u] = true
 		v := inventoryURL(cfg, u, 4, 0)
 		v.Important = important
+		for _, metric := range []struct {
+			column int
+			value  **int64
+		}{{clicks, &v.Clicks}, {impressions, &v.Impressions}} {
+			if metric.column < 0 {
+				continue
+			}
+			count, err := csvCount(row[metric.column])
+			if err != nil {
+				return nil, 0, fmt.Errorf("рядок %d: %w", line, err)
+			}
+			*metric.value = &count
+		}
 		result = append(result, v)
 	}
 	if len(result) == 0 {
-		return nil, fmt.Errorf("CSV не містить URL")
+		if skipped > 0 {
+			return nil, 0, fmt.Errorf("жоден URL не належить сайту %s", redactURL(origin))
+		}
+		return nil, 0, fmt.Errorf("CSV не містить URL")
 	}
-	return result, nil
+	return result, skipped, nil
 }
 
 func (s *webServer) importCoverageGSC(w http.ResponseWriter, r *http.Request) {
@@ -247,7 +283,7 @@ func (s *webServer) importCoverageGSC(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, 400, "invalid_id", "Потрібен UUID імпорту")
 		return
 	}
-	records, e := parseCoverageCSV(r.Context(), s.cfg, origin, input.CSV, input.Important)
+	records, skipped, e := parseCoverageCSV(r.Context(), s.cfg, origin, input.CSV, input.Important)
 	if e != nil {
 		writeWebError(w, 400, "invalid_csv", e.Error())
 		return
@@ -276,7 +312,15 @@ func (s *webServer) importCoverageGSC(w http.ResponseWriter, r *http.Request) {
 			writeWebError(w, 409, "import_conflict", "ID вже використано")
 			return
 		}
-		writeWebJSON(w, 200, map[string]any{"id": existing, "reused": true})
+		// Попередні версії не зберігали кліки, тому той самий файл їх додає.
+		if e = storeSearchPages(r.Context(), tx, id, records); e == nil {
+			e = tx.Commit(r.Context())
+		}
+		if e != nil {
+			webDBError(w, e)
+			return
+		}
+		writeWebJSON(w, 200, map[string]any{"id": existing, "skipped": skipped, "reused": true})
 		return
 	}
 	if !errors.Is(e, pgx.ErrNoRows) {
@@ -300,11 +344,15 @@ func (s *webServer) importCoverageGSC(w http.ResponseWriter, r *http.Request) {
 		webDBError(w, e)
 		return
 	}
+	if e = storeSearchPages(r.Context(), tx, id, records); e != nil {
+		webDBError(w, e)
+		return
+	}
 	if e = tx.Commit(r.Context()); e != nil {
 		webDBError(w, e)
 		return
 	}
-	writeWebJSON(w, 201, map[string]any{"id": input.ID, "rows": len(records), "reused": false})
+	writeWebJSON(w, 201, map[string]any{"id": input.ID, "rows": len(records), "skipped": skipped, "reused": false})
 }
 
 func (s *webServer) attachCoverageBots(w http.ResponseWriter, r *http.Request) {

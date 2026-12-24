@@ -31,9 +31,15 @@ func TestClosedVariantsAreSampledAndSkipped(t *testing.T) {
 			_, _ = fmt.Fprint(w, "</urlset>")
 			return
 		}
-		mu.Lock()
-		order = append(order, r.URL.RequestURI())
-		mu.Unlock()
+		if strings.Contains(r.URL.Path, "/seo-auditor-") {
+			http.NotFound(w, r)
+			return
+		}
+		if !comparesVersions(r) {
+			mu.Lock()
+			order = append(order, r.URL.RequestURI())
+			mu.Unlock()
+		}
 		head := "<title>" + r.URL.RequestURI() + "</title>"
 		if r.URL.Query().Has("sort") {
 			head += `<meta name="robots" content="noindex, follow">`

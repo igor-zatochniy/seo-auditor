@@ -16,6 +16,8 @@ type inventoryRecord struct {
 	Sources, Deferred int32
 	Important         bool
 	Shape             crawler.URLShape
+	// Clicks та Impressions є лише в експорті Google Search Console.
+	Clicks, Impressions *int64
 }
 
 func inventoryURL(cfg Config, raw string, sources, deferred int32) inventoryRecord {

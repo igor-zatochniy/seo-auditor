@@ -89,7 +89,8 @@ func loadConditionalBaseline(ctx context.Context, pool *pgxpool.Pool, cfg Config
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > 128<<10 || json.Unmarshal(raw, &b.Data) != nil || b.Data.SERPWidthModel != seo.SERPWidthModel || !b.Data.HTMLSizeComplete || b.Data.URLSignals == nil || b.Data.URLSignals.Version != crawler.URLSignalsVersion {
+	if len(raw) > 128<<10 || json.Unmarshal(raw, &b.Data) != nil || b.Data.SERPWidthModel != seo.SERPWidthModel || !b.Data.HTMLSizeComplete || b.Data.URLSignals == nil || b.Data.URLSignals.Version != crawler.URLSignalsVersion ||
+		b.Data.Checks == nil || b.Data.Checks.Version != seo.ChecksVersion {
 		return nil, nil
 	}
 	if productPriceRequired && (b.Data.StructuredData == nil || b.Data.StructuredData.Version != structureddata.Version || b.Data.StructuredData.Products == nil) {

@@ -90,7 +90,7 @@ func TestRobotsDisallowMakesHTMLRulesUnknown(t *testing.T) {
 
 func TestCoverageCSVPreservesIdentityAndRejectsForeignURLs(t *testing.T) {
 	cfg := Config{TargetFingerprintKey: []byte("local-development-only-csv-key")}
-	records, e := parseCoverageCSV(context.Background(), cfg, "https://example.com", "Page,Clicks\nhttps://example.com/p?token=fixture-AAAA,1\nhttps://example.com/p?token=fixture-BBBB,2", true)
+	records, _, e := parseCoverageCSV(context.Background(), cfg, "https://example.com", "Page,Clicks\nhttps://example.com/p?token=fixture-AAAA,1\nhttps://example.com/p?token=fixture-BBBB,2", true)
 	if e != nil || len(records) != 2 {
 		t.Fatal(e, len(records))
 	}
@@ -102,10 +102,10 @@ func TestCoverageCSVPreservesIdentityAndRejectsForeignURLs(t *testing.T) {
 			t.Fatal("unsafe CSV record")
 		}
 	}
-	if _, e = parseCoverageCSV(context.Background(), cfg, "https://example.com", "URL\nhttps://other.example/p", false); e == nil {
+	if _, _, e = parseCoverageCSV(context.Background(), cfg, "https://example.com", "URL\nhttps://other.example/p", false); e == nil {
 		t.Fatal("foreign origin accepted")
 	}
-	if _, e = parseCoverageCSV(context.Background(), cfg, "https://example.com", "URL\nhttps://example.com/p", false); e != nil {
+	if _, _, e = parseCoverageCSV(context.Background(), cfg, "https://example.com", "URL\nhttps://example.com/p", false); e != nil {
 		t.Fatal(e)
 	}
 	if len(facetWarnings(2, 1, 1, 4, 9999)) != 0 {

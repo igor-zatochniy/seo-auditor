@@ -633,6 +633,12 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	if err := measureCalmResponses(workCtx, dbPool, cfg, pageHTTPClient); err != nil && workCtx.Err() == nil {
 		logger.Warn("Не вдалося повторно виміряти найповільніші сторінки", "error", sanitizeError(err))
 	}
+	if site != nil {
+		prober := &siteProber{pool: dbPool, cfg: cfg, site: site, client: pageHTTPClient, robotsClient: robotsHTTPClient, cache: robotsCache}
+		if err := runSiteProbes(workCtx, prober); err != nil && workCtx.Err() == nil {
+			logger.Warn("Не вдалося виконати додаткові перевірки сайту", "error", sanitizeError(err))
+		}
+	}
 	if resourceChecks != nil {
 		hostPolicies.allowStaticPace(resourceChecks.checker.origin, staticFileInterval)
 		if err := resourceChecks.finish(workCtx, site.ResourcesLimited); err != nil && workCtx.Err() == nil {

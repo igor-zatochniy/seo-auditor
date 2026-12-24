@@ -282,8 +282,8 @@ func TestExternalLinksAreCheckedDuringCrawl(t *testing.T) {
 	ctx, pool, cfg := webIntegration(t)
 	loopbackTestDNS(t)
 	allowPrivateExternals(t)
-	farChecked := make(chan struct{})
-	var farOnce sync.Once
+	farChecked, waitStarted := make(chan struct{}), make(chan struct{})
+	var farOnce, waitOnce sync.Once
 	var crawling, sister, early atomic.Int32
 	var port string
 	port = hostFixture(t, map[string]http.HandlerFunc{
@@ -293,6 +293,7 @@ func TestExternalLinksAreCheckedDuringCrawl(t *testing.T) {
 				htmlPage(w, "<title>Головна</title>", `<a href="/wait">Чекає</a><a href="http://shop.far.test:`+port+`/ok">Далекий</a><a href="http://sister.test:`+port+`/ok">Сусід</a>`)
 			case "/wait":
 				crawling.Store(1)
+				waitOnce.Do(func() { close(waitStarted) })
 				defer crawling.Store(0)
 				select {
 				case <-farChecked:
@@ -305,8 +306,15 @@ func TestExternalLinksAreCheckedDuringCrawl(t *testing.T) {
 			}
 		},
 		"shop.far.test": func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/ok" && crawling.Load() == 1 {
-				early.Add(1)
+			if r.URL.Path == "/ok" {
+				// Перевірка могла випередити обхід /wait: чекаємо, доки він почнеться.
+				select {
+				case <-waitStarted:
+				case <-time.After(5 * time.Second):
+				}
+				if crawling.Load() == 1 {
+					early.Add(1)
+				}
 			}
 			if r.URL.Path == "/ok" {
 				farOnce.Do(func() { close(farChecked) })

@@ -125,6 +125,7 @@ func (s *webServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/audits/{id}/progress", s.progress)
 	mux.HandleFunc("GET /api/audits/{id}/analytics", s.analytics)
 	mux.HandleFunc("GET /api/audits/{id}/results", s.results)
+	mux.HandleFunc("GET /api/audits/{id}/checks", s.checks)
 	mux.HandleFunc("GET /api/audits/{id}/results/{target}/rendering", s.renderingDetail)
 	mux.HandleFunc("POST /api/audits/{id}/results/{target}/recrawl", s.recrawlTarget)
 	mux.HandleFunc("GET /api/audits/{id}/graph", s.graph)
