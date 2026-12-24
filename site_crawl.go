@@ -28,6 +28,8 @@ type siteCrawlOptions struct {
 	Exclude []string `json:"exclude,omitempty"`
 	// SkipVariants пропускає однотипні сторінки з параметрами, якщо вибірка закрита від індексації.
 	SkipVariants bool `json:"skip_variants,omitempty"`
+	// CheckResources перевіряє картинки, файли та зовнішні посилання після обходу.
+	CheckResources bool `json:"check_resources,omitempty"`
 }
 
 type siteCrawl struct {
@@ -38,6 +40,9 @@ type siteCrawl struct {
 	DiscoverRendered    bool
 	Exclude             []string
 	SkipVariants        bool
+	CheckResources      bool
+	ResourcesLimited    bool
+	Template            []int64
 	SitemapState        string
 	CompetitorSelection *competitorDiscovery
 	sitemapCandidates   []siteCandidate
@@ -127,8 +132,12 @@ func insertSiteAuditRun(ctx context.Context, tx pgx.Tx, cfg Config, options site
 	if !options.UseSitemaps {
 		state = "disabled"
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO audit_site_crawls(run_id,origin,root_safe_url,key_check,max_pages,max_depth,use_sitemaps,sitemap_state,discover_rendered_links,exclude_patterns,skip_variants)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::TEXT[],'{}'),$11)`, cfg.RunID, origin, redactURL(options.RootURL), fingerprintURL(cfg.TargetFingerprintKey, "site-crawl:"+cfg.RunID), options.MaxPages, options.MaxDepth, options.UseSitemaps, state, options.DiscoverRendered, options.Exclude, options.SkipVariants); err != nil {
+	resources := resourcesStateDisabled
+	if options.CheckResources {
+		resources = resourcesStatePending
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO audit_site_crawls(run_id,origin,root_safe_url,key_check,max_pages,max_depth,use_sitemaps,sitemap_state,discover_rendered_links,exclude_patterns,skip_variants,check_resources,resources_state)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::TEXT[],'{}'),$11,$12,$13)`, cfg.RunID, origin, redactURL(options.RootURL), fingerprintURL(cfg.TargetFingerprintKey, "site-crawl:"+cfg.RunID), options.MaxPages, options.MaxDepth, options.UseSitemaps, state, options.DiscoverRendered, options.Exclude, options.SkipVariants, options.CheckResources, resources); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO audit_run_targets(run_id,target_id,request_url) VALUES($1,1,$2)`, cfg.RunID, options.RootURL); err != nil {
@@ -148,8 +157,8 @@ func loadSiteCrawl(ctx context.Context, pool *pgxpool.Pool, cfg Config) (*siteCr
 	defer cancel()
 	var site siteCrawl
 	var keyCheck []byte
-	err := pool.QueryRow(ctx, `SELECT origin,max_pages,max_depth,use_sitemaps,sitemap_state,key_check,competitor_selection,discover_rendered_links,exclude_patterns,skip_variants FROM audit_site_crawls WHERE run_id=$1`, cfg.RunID).
-		Scan(&site.Origin, &site.MaxPages, &site.MaxDepth, &site.UseSitemaps, &site.SitemapState, &keyCheck, &site.CompetitorSelection, &site.DiscoverRendered, &site.Exclude, &site.SkipVariants)
+	err := pool.QueryRow(ctx, `SELECT origin,max_pages,max_depth,use_sitemaps,sitemap_state,key_check,competitor_selection,discover_rendered_links,exclude_patterns,skip_variants,check_resources,template_blocks FROM audit_site_crawls WHERE run_id=$1`, cfg.RunID).
+		Scan(&site.Origin, &site.MaxPages, &site.MaxDepth, &site.UseSitemaps, &site.SitemapState, &keyCheck, &site.CompetitorSelection, &site.DiscoverRendered, &site.Exclude, &site.SkipVariants, &site.CheckResources, &site.Template)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

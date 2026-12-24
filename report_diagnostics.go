@@ -61,12 +61,12 @@ func internationalReportDetails(p international.Page) []reportDetail {
 var reportDiagnosticsTemplate = template.Must(template.New("report-diagnostics").Parse(`
 {{with .Coverage}}<section id="crawl-coverage"><h2>Повнота обходу</h2>
 <p>{{.Root}} · ліміт {{.MaxPages}} сторінок · глибина discovery {{.MaxDepth}}.</p>
-<p>Відомих URL: <strong>{{.Known}}</strong>; HTTP перевірено: <strong>{{.Checked}}</strong>.</p>
-<p>Ймовірні ресурси за розширенням, не перевірені як HTML: <strong>{{.ResourceHints}}</strong>. Непідтриманий Content-Type у відповідях: <strong>{{.UnsupportedTypes}}</strong>; це не означає HTTP-помилку сайту. Розширення URL — лише евристика, не підтвердження типу відповіді.</p>
+<p>Відомих URL: <strong>{{.Known}}</strong>, із них сторінок для перевірки: <strong>{{.Expected}}</strong>; HTTP перевірено: <strong>{{.Checked}}</strong>.</p>
+<p>Ймовірні ресурси за розширенням, не перевірені як HTML: <strong>{{.ResourceHints}}</strong>. Адрес, які віддають файл, а не HTML: <strong>{{.UnsupportedTypes}}</strong>; це не помилка сайту. Розширення URL — лише евристика, не підтвердження типу відповіді.</p>
 {{if .SitemapKnown}}<p>Перевірено <strong>{{.SitemapChecked}} з {{.SitemapKnown}}</strong> відомих URL sitemap: <strong>{{printf "%.1f" .SitemapPercent}}%</strong>. Sitemap: {{.SitemapState}}. Це частка від зібраного переліку, не гарантія повного охоплення сайту.</p>{{end}}
 {{if .Excluded}}<p>Виключено з обходу за налаштуваннями аудиту: <strong>{{.Excluded}}</strong>.</p>{{end}}
 {{if .SkippedVariants}}<p>Пропущено однотипних сторінок із параметрами, бо вибірка закрита від індексації: <strong>{{.SkippedVariants}}</strong>.</p>{{end}}
-{{if .Partial}}<p><strong>Неповне спостережене покриття.</strong> Completed означає завершення вибраних завдань, а не перевірку всього сайту.</p>{{end}}
+{{if .Partial}}<p><strong>Перевірено не весь сайт.</strong>{{range .Reasons}} {{.}}.{{end}}</p>{{end}}
 {{if .GraphPartial}}<p>Глибина попередня: відомі шляхи можуть бути не найкоротшими на повному сайті. Вхідні посилання не знайдені лише серед перевірених сторінок. Нуль знайдених редиректів не виключає редиректів серед неперевірених цілей.</p>{{end}}
 {{if .Warning}}<p>{{.Warning}}</p>{{end}}</section>{{end}}
 <section id="duplicate-content"><h2>Дублі та схожий контент</h2>

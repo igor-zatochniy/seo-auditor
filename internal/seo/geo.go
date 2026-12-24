@@ -14,6 +14,7 @@ import (
 type geoCollector struct {
 	diagnostics           *structureddata.Collector
 	regions               [3]geoRegion
+	pageText              duplicates.PageText
 	state                 geoContentState
 	stack                 []geoFrame
 	mainSeen, articleSeen bool
@@ -64,6 +65,13 @@ func (g *geoCollector) text(text []byte) {
 	if g.state.excluded || g.signals.ContentIncomplete {
 		return
 	}
+	regions := uint8(0)
+	for i := range g.regions {
+		if g.regionActive(i) {
+			regions |= 1 << i
+		}
+	}
+	g.pageText.Write(text, regions)
 	for i := range g.regions {
 		if !g.regionActive(i) {
 			continue
@@ -200,12 +208,16 @@ func (g *geoCollector) result() *geo.Signals {
 	return &s
 }
 
-func (g *geoCollector) contentSignature(source, language string) *duplicates.Signature {
-	index := 0
-	if source == "main" {
-		index = 1
-	} else if source == "article" {
-		index = 2
+func contentRegion(source string) int {
+	switch source {
+	case "main":
+		return 1
+	case "article":
+		return 2
 	}
-	return g.regions[index].signature.Result(source, language, !g.signals.ContentIncomplete)
+	return 0
+}
+
+func (g *geoCollector) contentSignature(source, language string) *duplicates.Signature {
+	return g.regions[contentRegion(source)].signature.Result(source, language, !g.signals.ContentIncomplete)
 }

@@ -177,7 +177,7 @@ func TestImageAnalyticsExcludeIncompleteHTML(t *testing.T) {
 	if err != nil || analytics.Total != 2 || analytics.Parsed != 1 {
 		t.Fatalf("unexpected analytics: total=%d parsed=%d err=%v", analytics.Total, analytics.Parsed, err)
 	}
-	want := map[string]float64{"Сторінки без alt": 1, "Без alt": 1, "Усього": 2}
+	want := map[string]float64{"Сторінки без alt": 1, "Сторінки з порожнім alt": 0, "Без alt": 1, "Усього": 2}
 	for _, group := range analytics.Groups {
 		if group.Label != "Зображення" {
 			continue

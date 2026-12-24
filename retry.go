@@ -55,6 +55,9 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 			if err != nil {
 				return nil, fmt.Errorf("acquire host request slot: %w", err)
 			}
+			if timing := httpTimingFrom(req.Context()); timing != nil {
+				timing.load(lease.parallel)
+			}
 		}
 
 		attemptCtx, attemptCancel := attemptContext(req.Context(), t.policy.attemptTimeout)

@@ -134,6 +134,7 @@ func (s *webServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/audits/{id}/routes/{target}/inlinks", s.routeInlinks)
 	mux.HandleFunc("GET /api/audits/{id}/international", s.internationalReport)
 	mux.HandleFunc("GET /api/audits/{id}/duplicates", s.duplicateReport)
+	mux.HandleFunc("GET /api/audits/{id}/resources", s.resources)
 	mux.HandleFunc("POST /api/audits/{id}/cancel", s.cancel)
 	mux.HandleFunc("POST /api/audits/{id}/resume", s.resume)
 	mux.HandleFunc("POST /api/audits/{id}/continue-redirect", s.continueFromRedirect)

@@ -194,6 +194,7 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 		batch := ids[:min(len(ids), min(effectiveURLBatchSize(cfg), 100))]
 		ids = ids[len(batch):]
 		values, incoming, outgoing, broken, redirects := make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch))
+		alive := make([]bool, len(batch))
 		for i, id := range batch {
 			values[i] = -1
 			if depth, ok := depths[id]; ok {
@@ -201,6 +202,8 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 			}
 			m := metrics[id]
 			incoming[i], outgoing[i], broken[i], redirects[i] = m.incoming, m.outgoing, m.broken, m.redirects
+			// Видаленій сторінці внутрішні посилання не потрібні: її прибирають із sitemap.
+			alive[i] = m.http == nil || *m.http < 400
 		}
 		err = withDBMutationRetry(ctx, cfg, "save_site_graph_batch", func(qctx context.Context) error {
 			tx, err := pool.Begin(qctx)
@@ -214,9 +217,9 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 			tag, err := tx.Exec(qctx, `UPDATE audit_site_nodes n SET crawl_depth=NULLIF(v.depth,-1),internal_inlinks_count=v.incoming,
 				internal_outlinks_count=v.outgoing,broken_internal_links=v.broken,redirecting_internal_links=v.redirects,
 				in_sitemap=n.in_sitemap OR EXISTS(SELECT 1 FROM audit_crawl_inventory i WHERE i.run_id=n.run_id AND i.fingerprint=n.url_fingerprint AND (i.sources&2)>0),
-				orphan_candidate=(n.target_id<>1 AND (n.in_sitemap OR EXISTS(SELECT 1 FROM audit_crawl_inventory i WHERE i.run_id=n.run_id AND i.fingerprint=n.url_fingerprint AND (i.sources&2)>0)) AND v.depth=-1 AND v.incoming=0)
-				FROM unnest($2::BIGINT[],$3::INT[],$4::INT[],$5::INT[],$6::INT[],$7::INT[]) v(id,depth,incoming,outgoing,broken,redirects)
-				WHERE n.run_id=$1 AND n.target_id=v.id`, cfg.RunID, batch, values, incoming, outgoing, broken, redirects)
+				orphan_candidate=(n.target_id<>1 AND (n.in_sitemap OR EXISTS(SELECT 1 FROM audit_crawl_inventory i WHERE i.run_id=n.run_id AND i.fingerprint=n.url_fingerprint AND (i.sources&2)>0)) AND v.depth=-1 AND v.incoming=0 AND v.alive)
+				FROM unnest($2::BIGINT[],$3::INT[],$4::INT[],$5::INT[],$6::INT[],$7::INT[],$8::BOOLEAN[]) v(id,depth,incoming,outgoing,broken,redirects,alive)
+				WHERE n.run_id=$1 AND n.target_id=v.id`, cfg.RunID, batch, values, incoming, outgoing, broken, redirects, alive)
 			if err != nil {
 				return err
 			}

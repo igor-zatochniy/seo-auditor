@@ -47,7 +47,7 @@
       $("rows").replaceChildren();
       for (const c of data.clusters) {
         const row = document.createElement("tr"), group = document.createElement("td"), urls = document.createElement("td"), context = document.createElement("td"), signals = document.createElement("td");
-        group.append(el("div",`${c.kind==="exact"?"Точний текстовий збіг":"Схожий основний текст"} · ${c.count}`),el("small",`Група ${c.id}`));
+        group.append(el("div",`${c.kind==="exact"?"Точний текстовий збіг":`Схожий основний текст${c.similarity?` від ${c.similarity}%`:""}`} · ${c.count}`),el("small",`Група ${c.id}`));
         const button = el("button","Переглянути сторінки"); button.onclick = () => { selected=c.id; memberCursors=[0]; $("dialog").showModal(); members(); }; group.append(button);
         for (const m of c.members) urls.append(el("div",m.url));
         if(c.count>c.members.length) urls.append(el("small",`Ще ${c.count-c.members.length} сторінок`));

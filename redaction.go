@@ -34,6 +34,18 @@ var sensitiveQueryKeys = map[string]struct{}{
 	"sessionid":         {},
 	"xamzcredential":    {},
 	"xamzsecuritytoken": {},
+	// Особисті дані відвідувачів, які трапляються в посиланнях і журналах сервера.
+	"email":    {},
+	"mail":     {},
+	"phone":    {},
+	"tel":      {},
+	"login":    {},
+	"username": {},
+	"pwd":      {},
+	"pass":     {},
+	"otp":      {},
+	"pin":      {},
+	"sid":      {},
 }
 
 var sensitiveQueryKeyFragments = []string{
@@ -49,6 +61,8 @@ var sensitiveQueryKeyFragments = []string{
 	"session",
 	"authorization",
 	"jwt",
+	"sessid",
+	"useremail",
 }
 
 var urlInTextPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
@@ -64,20 +78,95 @@ func redactURL(raw string) string {
 		return "[invalid-url]"
 	}
 
-	query := parsed.Query()
-	for key := range query {
-		if isSensitiveQueryKey(key) {
-			query.Set(key, "[REDACTED]")
-			continue
-		}
-		query.Set(key, "[VALUE]")
-	}
-
-	parsed.RawQuery = query.Encode()
+	parsed.RawQuery = redactQuery(parsed.RawQuery)
 	parsed.User = nil
 	parsed.Fragment = ""
 
 	return parsed.String()
+}
+
+// redactQuery приховує лише секрети. Звичайні параметри, наприклад page=2 або
+// розмір товару, залишаються: без них різні сторінки у звіті не відрізнити, а
+// посилання веде не туди. Порядок і кодування решти параметрів не змінюються.
+func redactQuery(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parts := strings.Split(raw, "&")
+	for i, part := range parts {
+		key, value, found := strings.Cut(part, "=")
+		if !found {
+			value, key = key, ""
+		}
+		name, err := url.QueryUnescape(key)
+		if err != nil {
+			name = key
+		}
+		text, err := url.QueryUnescape(value)
+		if err != nil {
+			text = value
+		}
+		switch {
+		case value == "":
+		case isSensitiveQueryKey(name) || looksLikeSecret(text):
+			parts[i] = key + "=" + redactedQueryValue
+			if !found {
+				parts[i] = redactedQueryValue
+			}
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+const (
+	redactedQueryLabel = "[REDACTED]"
+	redactedQueryValue = "%5BREDACTED%5D"
+)
+
+// Ключ не завжди видає секрет: JWT, адреси пошти та довгі випадкові рядки
+// приховуємо за самим значенням.
+var secretValuePattern = regexp.MustCompile(`^(?:eyJ[A-Za-z0-9_-]{8,}|[^@\s/]+@[^@\s/]+\.[A-Za-z]{2,})`)
+
+const minSecretValueLength = 24
+
+func looksLikeSecret(value string) bool {
+	if value == redactedQueryLabel {
+		return false
+	}
+	if secretValuePattern.MatchString(value) {
+		return true
+	}
+	if len(value) < minSecretValueLength || strings.Contains(value, "://") {
+		return false
+	}
+	// Випадковий рядок не має слів: у ньому впереміш великі й малі літери та
+	// цифри або лише шістнадцяткові знаки. Назви товарів і фільтри мають роздільники.
+	run, hex, lower, upper, digit := 0, true, false, false, false
+	mixed := false
+	flush := func() {
+		if run >= minSecretValueLength && digit && (hex || lower && upper) {
+			mixed = true
+		}
+		run, hex, lower, upper, digit = 0, true, false, false, false
+	}
+	for _, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+			digit = true
+		case r >= 'a' && r <= 'z':
+			lower, hex = true, hex && r <= 'f'
+		case r >= 'A' && r <= 'Z':
+			upper, hex = true, hex && r <= 'F'
+		case r == '+' || r == '/' || r == '=':
+			hex = false
+		default:
+			flush()
+			continue
+		}
+		run++
+	}
+	flush()
+	return mixed
 }
 
 func isSensitiveQueryKey(key string) bool {

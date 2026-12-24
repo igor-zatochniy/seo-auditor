@@ -24,6 +24,8 @@ type Signature struct {
 	Source   string `json:"source"`
 	Language string `json:"language,omitempty"`
 	Complete bool   `json:"complete"`
+	// MinHash є лише у підпису власного тексту: за ним видно відсоток схожості.
+	MinHash string `json:"minhash,omitempty"`
 }
 
 // Collector зберігає лише поточне слово, п'ять слів шингла та вектор SimHash.
@@ -36,6 +38,7 @@ type Collector struct {
 	words      int
 	incomplete bool
 	overlong   bool
+	sketch     *sketchBuilder
 }
 
 func NewCollector() Collector {
@@ -74,7 +77,11 @@ func (c *Collector) Boundary() {
 		c.window[4] = word
 		c.words++
 		if c.words >= len(c.window) {
-			v := simhash.VectorizeBytes([][]byte{[]byte(strings.Join(c.window[:], " "))})
+			phrase := strings.Join(c.window[:], " ")
+			if c.sketch != nil {
+				c.sketch.add(phrase)
+			}
+			v := simhash.VectorizeBytes([][]byte{[]byte(phrase)})
 			for i := range c.vector {
 				c.vector[i] += v[i]
 			}
@@ -86,8 +93,13 @@ func (c *Collector) Boundary() {
 
 func (c *Collector) Result(source, language string, complete bool) *Signature {
 	c.Boundary()
+	minHash := ""
+	if c.sketch != nil && c.words >= len(c.window) {
+		minHash = c.sketch.encode()
+	}
 	return &Signature{
-		Model: Model, SHA256: hex.EncodeToString(c.exact.Sum(nil)),
+		MinHash: minHash,
+		Model:   Model, SHA256: hex.EncodeToString(c.exact.Sum(nil)),
 		SimHash: strconv.FormatUint(simhash.Fingerprint(c.vector), 16),
 		Words:   c.words, Source: source, Language: language,
 		Complete: complete && !c.incomplete,

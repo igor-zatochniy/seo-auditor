@@ -109,7 +109,7 @@ func (s *webServer) duplicateReport(w http.ResponseWriter, r *http.Request) {
 		view := duplicateCluster{Cluster: c, Members: []duplicateMember{}}
 		if len(ids) > 0 {
 			rows, queryErr := tx.Query(r.Context(), `SELECT target_id,safe_url,LEFT(COALESCE(title,''),500),LEFT(COALESCE(h1,''),1000),
-			 LEFT(COALESCE(canonical_url,''),2048),COALESCE(content_signature->>'language',''),(content_signature->>'words')::INTEGER
+			 LEFT(COALESCE(canonical_url,''),2048),COALESCE(content_signature->>'language',''),COALESCE((checks->'own'->>'words')::INTEGER,(content_signature->>'words')::INTEGER)
 			 FROM audit_results WHERE run_id=$1 AND target_id=ANY($2::BIGINT[]) ORDER BY target_id`, id, ids)
 			if queryErr != nil {
 				webDBError(w, queryErr)
@@ -151,6 +151,42 @@ func (s *webServer) duplicateReport(w http.ResponseWriter, r *http.Request) {
 	writeWebJSON(w, 200, map[string]any{"run_id": id, "basis": "response_html", "summary": summary, "clusters": selected, "next": next})
 }
 
+// shortFingerprint досить, щоб упізнати адресу в межах однієї групи.
+func shortFingerprint(value string) uint64 {
+	if len(value) > 16 {
+		value = value[:16]
+	}
+	n, _ := strconv.ParseUint(value, 16, 64)
+	return n
+}
+
+// useOwnSignature порівнює сторінки за власним текстом, коли шаблон сайту
+// відомий: спільне меню і підвал інакше робили б різні сторінки «дублями».
+func useOwnSignature(d *duplicates.Document, raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var own *duplicates.Signature
+	if err := json.Unmarshal(raw, &own); err != nil {
+		return err
+	}
+	if own == nil || !own.Complete {
+		return nil
+	}
+	if own.Words >= duplicates.MinWords {
+		d.Signature = own
+	} else {
+		d.ExactOnly = true
+	}
+	return nil
+}
+
+// duplicateClusterIsIssue відкидає групи, у яких власник уже все вирішив
+// (спільний canonical) або схожість очікувана (мовні версії).
+func duplicateClusterIsIssue(c duplicates.Cluster) bool {
+	return len(c.TargetIDs) > 1 && c.Context != "regional_review" && c.Canonical != "consistent"
+}
+
 func loadDuplicateAnalysis(ctx context.Context, q reportQuerier, id string) (duplicates.Summary, []duplicates.Cluster, error) {
 	select {
 	case duplicateAnalysisSlot <- struct{}{}:
@@ -161,13 +197,14 @@ func loadDuplicateAnalysis(ctx context.Context, q reportQuerier, id string) (dup
 	detector := duplicates.NewDetector()
 	cursor := int64(math.MinInt64)
 	for {
-		rows, err := q.Query(ctx, `SELECT a.target_id,a.content_signature,
+		rows, err := q.Query(ctx, `SELECT a.target_id,a.content_signature,a.checks->'own'->'signature',
 		 COALESCE(a.international->>'canonical_fingerprint',''),a.fingerprint_key_id,
 		 CASE WHEN length(a.title)<=500 AND NOT a.title_truncated THEN COALESCE(a.title,'') ELSE '' END,
 		 CASE WHEN length(a.h1)<=1000 AND NOT a.h1_truncated THEN COALESCE(a.h1,'') ELSE '' END,
 		 (COALESCE(a.geo_signals->'schema_types','[]') ? 'Product'),
-		 EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(a.international->'links','[]') || COALESCE(sm.evidence->'links','[]')) e
-		 WHERE e->>'language'<>'x-default' AND e->>'language_valid'='true' AND e->>'valid_url'='true'),
+		 encode(a.target_fingerprint,'hex'),
+		 ARRAY(SELECT DISTINCT e->>'fingerprint' FROM jsonb_array_elements(COALESCE(a.international->'links','[]') || COALESCE(sm.evidence->'links','[]')) e
+		 WHERE e->>'language'<>'x-default' AND e->>'language_valid'='true' AND e->>'valid_url'='true' AND COALESCE(e->>'fingerprint','')<>''),
 		 a.canonical_url_truncated OR (COALESCE(a.canonical_url,'')<>'' AND COALESCE(a.international->>'canonical_fingerprint','')='')
 		 FROM audit_results a LEFT JOIN audit_sitemap_hreflang sm ON sm.run_id=a.run_id AND sm.page_fingerprint=a.target_fingerprint
 		 WHERE a.run_id=$1 AND a.target_id>$2 AND a.status_code=200 AND a.scan_status='completed'
@@ -178,8 +215,10 @@ func loadDuplicateAnalysis(ctx context.Context, q reportQuerier, id string) (dup
 		count := 0
 		for rows.Next() {
 			var d duplicates.Document
-			var raw []byte
-			if err = rows.Scan(&d.TargetID, &raw, &d.Canonical, &d.KeyID, &d.TitleKey, &d.H1Key, &d.Product, &d.Hreflang, &d.CanonicalLost); err != nil {
+			var raw, own []byte
+			var page string
+			var alternates []string
+			if err = rows.Scan(&d.TargetID, &raw, &own, &d.Canonical, &d.KeyID, &d.TitleKey, &d.H1Key, &d.Product, &page, &alternates, &d.CanonicalLost); err != nil {
 				rows.Close()
 				return duplicates.Summary{}, nil, err
 			}
@@ -188,6 +227,14 @@ func loadDuplicateAnalysis(ctx context.Context, q reportQuerier, id string) (dup
 					rows.Close()
 					return duplicates.Summary{}, nil, err
 				}
+			}
+			d.Page = shortFingerprint(page)
+			for _, alternate := range alternates {
+				d.Alternates = append(d.Alternates, shortFingerprint(alternate))
+			}
+			if err = useOwnSignature(&d, own); err != nil {
+				rows.Close()
+				return duplicates.Summary{}, nil, err
 			}
 			d.TitleKey, d.H1Key = duplicates.HeadingKey(d.TitleKey), duplicates.HeadingKey(d.H1Key)
 			detector.Add(d)

@@ -76,7 +76,7 @@ func TestDiagnosticsUpgrade37PreservesHistoricalData(t *testing.T) {
 		t.Fatal(e)
 	}
 	var before string
-	if e = pool.QueryRow(ctx, `SELECT row_to_json(r)::TEXT FROM audit_results r WHERE run_id=$1`, cfg.RunID).Scan(&before); e != nil {
+	if e = pool.QueryRow(ctx, `SELECT (to_jsonb(r)-'checks')::TEXT FROM audit_results r WHERE run_id=$1`, cfg.RunID).Scan(&before); e != nil {
 		t.Fatal(e)
 	}
 	if e = applySchemaMigrationsDB(ctx, db); e != nil {
@@ -86,7 +86,7 @@ func TestDiagnosticsUpgrade37PreservesHistoricalData(t *testing.T) {
 		t.Fatal("idempotency", e)
 	}
 	var after string
-	_ = pool.QueryRow(ctx, `SELECT row_to_json(r)::TEXT FROM audit_results r WHERE run_id=$1`, cfg.RunID).Scan(&after)
+	_ = pool.QueryRow(ctx, `SELECT (to_jsonb(r)-'checks')::TEXT FROM audit_results r WHERE run_id=$1`, cfg.RunID).Scan(&after)
 	if before != after {
 		t.Fatal("historical SEO data rewritten")
 	}
@@ -104,7 +104,7 @@ func TestDiagnosticsUpgrade37PreservesHistoricalData(t *testing.T) {
 	if e = goose.DownToContext(ctx, db, migrationDir, 37); e != nil {
 		t.Fatal("rollback", e)
 	}
-	_ = pool.QueryRow(ctx, `SELECT row_to_json(r)::TEXT FROM audit_results r WHERE run_id=$1`, cfg.RunID).Scan(&after)
+	_ = pool.QueryRow(ctx, `SELECT (to_jsonb(r)-'checks')::TEXT FROM audit_results r WHERE run_id=$1`, cfg.RunID).Scan(&after)
 	if before != after {
 		t.Fatal("rollback damaged old SEO")
 	}

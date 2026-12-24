@@ -136,7 +136,9 @@ type hostLease struct {
 	manager *hostPolicyManager
 	state   *hostPolicyState
 	started time.Time
-	once    sync.Once
+	// parallel — зайняті слоти host у момент старту, разом із цим запитом.
+	parallel int
+	once     sync.Once
 }
 
 func newHostPolicyManager(
@@ -207,6 +209,7 @@ func (m *hostPolicyManager) acquire(ctx context.Context, target *url.URL) (*host
 
 	lease.started = time.Now()
 	m.mu.Lock()
+	lease.parallel = state.inUse
 	if gap := lease.started.Sub(state.lastStart); !state.lastStart.IsZero() && gap < maxHostSlowInterval {
 		state.pace += (gap - state.pace) / 5
 		if state.strikes == 0 && state.lastStart.After(state.resumedAt) {
@@ -571,6 +574,22 @@ func (m *hostPolicyManager) recoverLocked(key string, state *hostPolicyState, no
 		state.limited, state.refusedPace, state.probeStep = false, 0, 0
 	}
 	m.setIntervalLocked(key, state, next)
+}
+
+// allowStaticPace пришвидшує лише перевірку файлів: заголовок картинки сервер
+// віддає без PHP і бази. Перша ж відмова поверне звичайні правила темпу, а
+// кількість одночасних запитів лишається тією самою.
+func (m *hostPolicyManager) allowStaticPace(target *url.URL, interval time.Duration) {
+	key, err := hostPolicyKey(target)
+	if err != nil || !m.adaptive || interval >= m.interval {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state := m.getOrCreateStateLocked(key)
+	if !state.limited && state.strikes == 0 && state.interval <= m.interval {
+		state.limiter.SetLimit(rate.Every(interval))
+	}
 }
 
 // forgetOutage скасовує обмеження, які з'явилися через обрив зв'язку.

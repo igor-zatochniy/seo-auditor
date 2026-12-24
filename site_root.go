@@ -294,9 +294,9 @@ func (s *webServer) continueFromRedirect(w http.ResponseWriter, r *http.Request)
 	target.RawQuery, target.Fragment = "", ""
 	var options siteCrawlOptions
 	var render bool
-	if err = s.pool.QueryRow(r.Context(), `SELECT s.max_pages,s.max_depth,s.use_sitemaps,s.discover_rendered_links,s.exclude_patterns,s.skip_variants,r.render_javascript
+	if err = s.pool.QueryRow(r.Context(), `SELECT s.max_pages,s.max_depth,s.use_sitemaps,s.discover_rendered_links,s.exclude_patterns,s.skip_variants,s.check_resources,r.render_javascript
 		FROM audit_site_crawls s JOIN audit_runs r ON r.id=s.run_id WHERE s.run_id=$1`, id).
-		Scan(&options.MaxPages, &options.MaxDepth, &options.UseSitemaps, &options.DiscoverRendered, &options.Exclude, &options.SkipVariants, &render); err != nil {
+		Scan(&options.MaxPages, &options.MaxDepth, &options.UseSitemaps, &options.DiscoverRendered, &options.Exclude, &options.SkipVariants, &options.CheckResources, &render); err != nil {
 		webDBError(w, err)
 		return
 	}

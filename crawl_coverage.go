@@ -77,11 +77,11 @@ const coverageSQL = `WITH known AS (
  FROM audit_crawl_bot_evidence e JOIN audit_crawl_source_imports s ON s.id=e.source_id WHERE s.run_id=$1 GROUP BY e.fingerprint), data AS (
  SELECT k.*,n.target_id,r.status_code,r.scan_status,r.error_code,r.robots_outcome,
  n.internal_inlinks_count,COALESCE(b.visits,0) bot_visits,COALESCE(b.matched,0) matched_range_visits,b.first_seen,b.last_seen,
- CASE WHEN r.scan_status='blocked_by_robots' THEN 'robots' WHEN r.error_code='unsupported_content_type' THEN 'unsupported_type' WHEN r.scan_status='failed' OR r.status_code>=400 THEN 'error'
+ CASE WHEN r.scan_status='blocked_by_robots' THEN 'robots' WHEN r.scan_status='file' THEN 'unsupported_type' WHEN r.scan_status='failed' OR r.status_code>=400 THEN 'error'
  WHEN r.target_id IS NOT NULL THEN 'scanned' WHEN t.status IN ('pending','running') THEN 'pending'
  WHEN n.target_id IS NOT NULL THEN 'missing_result' WHEN (k.sources&2)=0 AND k.url_shape->>'resource_hint'='true' THEN 'resource_hint' WHEN (k.deferred&8)>0 THEN 'excluded' WHEN (k.deferred&16)>0 THEN 'skipped_variant' WHEN (k.deferred&1)>0 THEN 'depth_limit' WHEN (k.deferred&2)>0 THEN 'page_limit'
  WHEN (k.deferred&4)>0 THEN 'nofollow' WHEN (k.sources&2)>0 AND c.limit_reached THEN 'page_limit' ELSE 'not_discovered' END state,
- (k.sources&14)>0 AND k.fingerprint<>(SELECT url_fingerprint FROM audit_site_nodes WHERE run_id=$1 AND target_id=1) AND COALESCE(n.internal_inlinks_count,links.found,0)=0 orphan_candidate,
+ (k.sources&14)>0 AND k.fingerprint<>(SELECT url_fingerprint FROM audit_site_nodes WHERE run_id=$1 AND target_id=1) AND COALESCE(n.internal_inlinks_count,links.found,0)=0 AND COALESCE(r.status_code,200)<400 orphan_candidate,
  r.geo_signals->'search'->>'google_indexing' indexing
  FROM known k JOIN audit_site_crawls c ON c.run_id=$1 LEFT JOIN audit_site_nodes n ON n.run_id=$1 AND n.url_fingerprint=k.fingerprint
  LEFT JOIN audit_run_targets t ON t.run_id=n.run_id AND t.target_id=n.target_id LEFT JOIN audit_results r ON r.run_id=n.run_id AND r.target_id=n.target_id
@@ -112,7 +112,7 @@ func (s *webServer) crawlCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	var summary map[string]any
 	e := s.pool.QueryRow(r.Context(), coverageSQL+`SELECT jsonb_build_object('known',COUNT(*),'scanned',COUNT(*) FILTER(WHERE state='scanned'),
- 'missing',COUNT(*) FILTER(WHERE state NOT IN ('scanned','pending','excluded','skipped_variant')),'orphan_candidates',COUNT(*) FILTER(WHERE orphan_candidate),
+ 'missing',COUNT(*) FILTER(WHERE state NOT IN ('scanned','pending','excluded','skipped_variant','resource_hint','unsupported_type')),'orphan_candidates',COUNT(*) FILTER(WHERE orphan_candidate),
  'sitemap',COUNT(*) FILTER(WHERE (sources&2)>0),'gsc',COUNT(*) FILTER(WHERE (sources&4)>0),'bots',COUNT(*) FILTER(WHERE (sources&8)>0),
  'resource_hints',COUNT(*) FILTER(WHERE state='resource_hint'),'excluded',COUNT(*) FILTER(WHERE state='excluded'),'skipped_variants',COUNT(*) FILTER(WHERE state='skipped_variant'),'unsupported_type',COUNT(*) FILTER(WHERE state='unsupported_type'),
  'important_recheck',COUNT(*) FILTER(WHERE important AND state<>'scanned')) FROM data`, id).Scan(&summary)
@@ -134,7 +134,7 @@ func (s *webServer) crawlCoverage(w http.ResponseWriter, r *http.Request) {
 	rows, e := s.pool.Query(r.Context(), coverageSQL+`SELECT jsonb_build_object('cursor',encode(fingerprint,'hex'),'url',safe_url,'target_id',target_id,'sources',sources,
  'state',state,'important',important,'orphan_candidate',orphan_candidate,'inlinks',COALESCE(internal_inlinks_count,(SELECT COUNT(DISTINCT e.from_target_id) FROM audit_site_edges e WHERE e.run_id=$1 AND e.to_fingerprint=fingerprint AND e.kind='link')),'http',status_code,'scan_status',scan_status,'error',error_code,
  'indexing',indexing,'bot_visits',bot_visits,'matched_range_visits',matched_range_visits,'first_seen',first_seen,'last_seen',last_seen)
- FROM (SELECT * FROM data WHERE fingerprint>$2 AND ($3='' OR $3='missing' AND state NOT IN ('scanned','pending','excluded','skipped_variant') OR $3='orphan' AND orphan_candidate
+ FROM (SELECT * FROM data WHERE fingerprint>$2 AND ($3='' OR $3='missing' AND state NOT IN ('scanned','pending','excluded','skipped_variant','resource_hint','unsupported_type') OR $3='orphan' AND orphan_candidate
  OR $3='important' AND important OR $3='error' AND state IN ('robots','error','missing_result') OR $3='resources' AND state IN ('resource_hint','unsupported_type')) ORDER BY fingerprint LIMIT 51) page ORDER BY fingerprint`, id, after, filter)
 	if e != nil {
 		webDBError(w, e)

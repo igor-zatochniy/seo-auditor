@@ -14,16 +14,24 @@ import (
 const MaxPages = 50_000
 const MaxComparisons = 500_000
 
+// Порівняння MinHash — це 512 байтів, тому їх можна дозволити більше.
+const maxSketchComparisons = 5_000_000
+
 type Document struct {
-	TargetID      int64
-	Signature     *Signature
-	Canonical     string
-	KeyID         string
-	TitleKey      string
-	H1Key         string
-	Hreflang      bool
+	TargetID  int64
+	Signature *Signature
+	Canonical string
+	KeyID     string
+	TitleKey  string
+	H1Key     string
+	// Page і Alternates — відбитки адреси та її мовних версій із hreflang.
+	Page          uint64
+	Alternates    []uint64
 	Product       bool
 	CanonicalLost bool
+	// ExactOnly — у сторінки замало власного тексту: збіг меню й підвалу не
+	// робить її схожою на інші, доказом є лише повністю однаковий текст.
+	ExactOnly bool
 }
 
 type Summary struct {
@@ -50,6 +58,7 @@ type Cluster struct {
 	Count            int     `json:"count"`
 	Context          string  `json:"context"`
 	Canonical        string  `json:"canonical"`
+	Similarity       int     `json:"similarity,omitempty"`
 	PotentialOverlap bool    `json:"potential_overlap"`
 	ExactGroups      int     `json:"exact_groups"`
 	TargetIDs        []int64 `json:"-"`
@@ -99,9 +108,13 @@ func validHash(s string) bool {
 }
 
 type hashGroup struct {
-	hash    uint64
-	parent  int
-	members []int
+	hash   uint64
+	parent int
+	exact  bool
+	sketch *sketch
+	// similarity — найменша схожість серед збігів, що сформували групу.
+	similarity int
+	members    []int
 }
 
 func (d *Detector) Analyze(ctx context.Context) (Summary, []Cluster, error) {
@@ -118,7 +131,11 @@ func (d *Detector) Analyze(ctx context.Context) (Summary, []Cluster, error) {
 		if !found {
 			g = len(groups)
 			h, _ := strconv.ParseUint(p.Signature.SimHash, 16, 64)
-			groups = append(groups, hashGroup{hash: h, parent: g})
+			group := hashGroup{hash: h, parent: g, exact: p.ExactOnly, similarity: 100}
+			if p.Signature.MinHash != "" && !p.ExactOnly {
+				group.sketch, _ = decodeSketch(p.Signature.MinHash)
+			}
+			groups = append(groups, group)
 			exact[p.Signature.SHA256] = g
 		}
 		groups[g].members = append(groups[g].members, i)
@@ -137,12 +154,19 @@ func (d *Detector) Analyze(ctx context.Context) (Summary, []Cluster, error) {
 				a, b = b, a
 			}
 			groups[b].parent = a
+			groups[a].similarity = min(groups[a].similarity, groups[b].similarity)
 		}
+	}
+	if err := joinSimilarSketches(ctx, groups, &summary, root, join); err != nil {
+		return Summary{}, nil, err
 	}
 	// Однаковий SimHash з'єднується за O(n), а не попарно для великих груп.
 	byHash := map[uint64]int{}
 	representatives := []int{}
 	for i := range groups {
+		if groups[i].exact || groups[i].sketch != nil {
+			continue
+		}
 		if g, ok := byHash[groups[i].hash]; ok {
 			join(g, i)
 		} else {
@@ -212,20 +236,30 @@ search:
 		c := Cluster{ID: d.documents[members[0]].TargetID, Count: len(members), Kind: "exact", ExactGroups: exactGroups, Context: "technical_candidate"}
 		if len(component) > 1 {
 			c.Kind = "near"
+			if first := groups[component[0]]; first.sketch != nil {
+				c.Similarity = groups[root(component[0])].similarity
+			}
 			summary.NearClusters++
 		}
 		languages := map[string]bool{}
 		canonical := map[string]bool{}
 		keys := map[string]bool{}
 		titles, h1s := map[string]int{}, map[string]int{}
+		pages := map[uint64]bool{}
 		missing, lost, regional, product := false, false, false, false
+		for _, index := range members {
+			pages[d.documents[index].Page] = true
+		}
 		for _, index := range members {
 			p := d.documents[index]
 			c.TargetIDs = append(c.TargetIDs, p.TargetID)
 			if p.Signature.Language != "" {
 				languages[p.Signature.Language] = true
 			}
-			regional = regional || p.Hreflang
+			// Мовні версії схожі навмисно, але лише якщо вони вказують одна на одну.
+			for _, alternate := range p.Alternates {
+				regional = regional || alternate != p.Page && pages[alternate]
+			}
 			product = product || p.Product
 			lost = lost || p.CanonicalLost
 			keys[p.KeyID] = true
@@ -284,4 +318,46 @@ func HeadingKey(text string) string {
 	// У пам'яті масового аналізу залишаємо сталий ключ, не копію metadata.
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
+}
+
+// joinSimilarSketches шукає пари за збігом хоча б однієї з 16 частин MinHash і
+// перевіряє відсоток схожості кожної, тож випадковий збіг групу не утворить.
+func joinSimilarSketches(ctx context.Context, groups []hashGroup, summary *Summary, root func(int) int, join func(int, int)) error {
+	var buckets [sketchBands]map[uint64][]int
+	for i := range buckets {
+		buckets[i] = map[uint64][]int{}
+	}
+	comparisons := 0
+	for i := range groups {
+		if groups[i].sketch == nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for band := range buckets {
+			key := groups[i].sketch.band(band)
+			for _, j := range buckets[band][key] {
+				if root(i) == root(j) {
+					continue
+				}
+				if comparisons >= maxSketchComparisons {
+					summary.NearSearchComplete = false
+					return nil
+				}
+				comparisons++
+				summary.Comparisons++
+				if comparisons%4096 == 0 && ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if similarity := groups[i].sketch.similarity(groups[j].sketch); similarity >= NearSimilarity {
+					a, b := root(i), root(j)
+					groups[a].similarity = min(groups[a].similarity, similarity)
+					join(a, b)
+				}
+			}
+			buckets[band][key] = append(buckets[band][key], i)
+		}
+	}
+	return nil
 }

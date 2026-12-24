@@ -47,7 +47,11 @@ type SearchControls struct {
 type HTTPObservation struct {
 	Status     int    `json:"status"`
 	ResponseMS *int64 `json:"response_ms"`
-	Slow       bool   `json:"slow"`
+	// Parallel — одночасні запити аудитора до сайту в момент виміру.
+	Parallel int `json:"parallel,omitempty"`
+	// CalmMS — повторний вимір після обходу, коли сервер не навантажено.
+	CalmMS *int64 `json:"calm_ms,omitempty"`
+	Slow   bool   `json:"slow"`
 }
 
 type TextBlock struct {

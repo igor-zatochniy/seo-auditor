@@ -26,6 +26,13 @@ type webProgress struct {
 	PagesPerMinute   float64 `json:"pages_per_minute,omitempty"`
 	Remaining        int64   `json:"remaining,omitempty"`
 	RemainingSeconds int64   `json:"remaining_seconds,omitempty"`
+	// Resources — останній етап після обходу: картинки, файли, чужі сайти.
+	Resources *resourceProgress `json:"resources,omitempty"`
+}
+
+type resourceProgress struct {
+	Total   int64 `json:"total"`
+	Checked int64 `json:"checked"`
 }
 
 type reportField struct {
@@ -56,9 +63,12 @@ var reportFields = []reportField{
 	{"og_image", "OG image", "Соціальні метадані"}, {"twitter_card", "Twitter card", "Соціальні метадані"},
 	{"internal_links_count", "Внутрішні посилання", "Посилання"}, {"external_links_count", "Зовнішні посилання", "Посилання"},
 	{"links_count", "Усі посилання", "Посилання"}, {"total_images", "Зображення", "Зображення"},
-	{"images_missing_alt", "Без атрибута alt", "Зображення"}, {"has_json_ld", "JSON-LD", "Технічні сигнали"},
+	{"images_missing_alt", "Без атрибута alt", "Зображення"}, {"images_empty_alt", "З порожнім alt", "Зображення"}, {"has_json_ld", "JSON-LD", "Технічні сигнали"},
 	{"structured_data", "Діагностика JSON-LD", "Структуровані дані"},
 	{"has_viewport", "Viewport", "Технічні сигнали"}, {"word_count", "Слова", "Контент"},
+	{"own_words", "Власні слова, без меню й підвалу", "Контент"}, {"content_type", "Тип вмісту", "Технічні сигнали"},
+	{"microdata", "Microdata", "Структуровані дані"}, {"rdfa", "RDFa", "Структуровані дані"},
+	{"security_headers", "Заголовки безпеки", "Технічні сигнали"},
 	{"html_raw_bytes", "HTML після розпакування, bytes", "Розмір HTML"},
 	{"html_size_complete", "HTML прочитано повністю", "Розмір HTML"},
 	{"googlebot_2mb_status", "Googlebot: 2 MiB", "Розмір HTML"},
@@ -76,7 +86,8 @@ var reportFields = []reportField{
 	{"orphan_candidate", "Кандидат: вхідні посилання не знайдені серед перевірених сторінок", "Граф сайту"},
 	{"links_truncated", "Ліміт збору посилань", "Граф сайту"},
 	{"site_graph_ready", "Метрики зібраного графа обчислено", "Граф сайту"},
-	{"duration_ms", "Час, ms", "Час"}, {"created_at", "Збережено", "Час"},
+	{"response_ms", "Відповідь сервера, мс", "Час"}, {"calm_response_ms", "Відповідь без навантаження, мс", "Час"},
+	{"duration_ms", "Тривалість перевірки з чергою, мс", "Час"}, {"created_at", "Збережено", "Час"},
 	{"attempts", "Спроби", "Час"}, {"started_at", "Початок target", "Час"}, {"finished_at", "Завершення target", "Час"},
 	{"error_code", "Код помилки", "Помилки"}, {"error_message", "Помилка", "Помилки"},
 }

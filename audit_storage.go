@@ -307,6 +307,13 @@ func clearAuditRunTargetURLs(
 	runID string,
 	cfg Config,
 ) (int64, error) {
+	if err := withDBMutationRetry(ctx, cfg, "clear_resource_urls", func(queryCtx context.Context) error {
+		_, err := dbPool.Exec(queryCtx, `UPDATE audit_resources x SET request_url='' FROM audit_runs run WHERE x.run_id=$1 AND run.id=x.run_id
+			AND run.status IN ('completed','completed_with_errors') AND x.request_url<>''`, runID)
+		return err
+	}); err != nil {
+		return 0, err
+	}
 	var totalCleared int64
 	for {
 		var cleared int64
@@ -365,6 +372,11 @@ func clearRetainedTerminalAuditRunTargetURLs(
 	// Черга однотипних адрес потрібна лише аудиту, який ще можна продовжити.
 	if err := withDBMutationRetry(ctx, cfg, "clear_retained_variant_urls", func(queryCtx context.Context) error {
 		_, err := dbPool.Exec(queryCtx, `DELETE FROM audit_site_variants v USING audit_runs run WHERE run.id=v.run_id
+			AND (run.status IN ('completed','completed_with_errors') OR run.status='canceled' AND run.finished_at<CURRENT_TIMESTAMP-$1::INTERVAL)`, canceledRunResumePeriod.String())
+		if err != nil {
+			return err
+		}
+		_, err = dbPool.Exec(queryCtx, `UPDATE audit_resources x SET request_url='' FROM audit_runs run WHERE run.id=x.run_id AND x.request_url<>''
 			AND (run.status IN ('completed','completed_with_errors') OR run.status='canceled' AND run.finished_at<CURRENT_TIMESTAMP-$1::INTERVAL)`, canceledRunResumePeriod.String())
 		return err
 	}); err != nil {

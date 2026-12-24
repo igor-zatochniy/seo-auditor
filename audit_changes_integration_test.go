@@ -44,7 +44,7 @@ func TestScheduledURLChangesUseFingerprints(t *testing.T) {
  robots_outcome TEXT DEFAULT 'allowed',error_code TEXT DEFAULT '',canonical_url_truncated BOOLEAN DEFAULT FALSE,
  canonical_url TEXT DEFAULT '',is_redirect BOOLEAN DEFAULT FALSE,redirect_url TEXT DEFAULT '',redirect_url_truncated BOOLEAN DEFAULT FALSE,
  title TEXT DEFAULT 'title',description TEXT DEFAULT 'description',h1_count INTEGER DEFAULT 1,h1 TEXT DEFAULT 'h1',
- html_size_complete BOOLEAN DEFAULT TRUE,word_count INTEGER DEFAULT 100,url_signals JSONB
+ html_size_complete BOOLEAN DEFAULT TRUE,word_count INTEGER DEFAULT 100,url_signals JSONB,checks JSONB
  ) ON COMMIT DROP;
  CREATE TEMP TABLE audit_change_events (
  run_id UUID,target_id BIGINT,safe_url TEXT,kind TEXT,severity TEXT,before_value TEXT,after_value TEXT,

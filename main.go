@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"sync"
@@ -33,23 +34,24 @@ const (
 	scanStatusRedirect        = "redirect"
 	scanStatusBlockedByRobots = "blocked_by_robots"
 	scanStatusFailed          = "failed"
+	// scanStatusFile — робочий файл (Excel, PDF, зображення), а не сторінка HTML.
+	scanStatusFile = "file"
 
 	robotsOutcomeAllowed     = "allowed"
 	robotsOutcomeDisallowed  = "disallowed"
 	robotsOutcomeUnavailable = "unavailable"
 	robotsOutcomeNotChecked  = "not_checked"
 
-	errorCodeRobotsUnavailable      = "robots_unavailable"
-	errorCodeRequestCreationFailed  = "request_creation_failed"
-	errorCodeRequestFailed          = "request_failed"
-	errorCodeMissingContentType     = "missing_content_type"
-	errorCodeUnsupportedContentType = "unsupported_content_type"
-	errorCodeResponseParseFailed    = "response_parse_failed"
-	errorCodeInvalidTargetURL       = "invalid_target_url"
-	errorCodeInternal               = "internal_error"
-	errorCodeStorageRejected        = "storage_rejected"
-	errorCodeRateLimited            = "rate_limited"
-	errorCodeBotChallenge           = "bot_challenge"
+	errorCodeRobotsUnavailable     = "robots_unavailable"
+	errorCodeRequestCreationFailed = "request_creation_failed"
+	errorCodeRequestFailed         = "request_failed"
+	errorCodeMissingContentType    = "missing_content_type"
+	errorCodeResponseParseFailed   = "response_parse_failed"
+	errorCodeInvalidTargetURL      = "invalid_target_url"
+	errorCodeInternal              = "internal_error"
+	errorCodeStorageRejected       = "storage_rejected"
+	errorCodeRateLimited           = "rate_limited"
+	errorCodeBotChallenge          = "bot_challenge"
 )
 
 func main() {
@@ -471,7 +473,26 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	logger.Info("Починається паралельна обробка URL та збереження результатів")
 	var hooks resultPersistenceHooks
 	if site != nil {
+		ownText := newOwnTextTracker(dbPool, cfg, site.Template)
+		var resources *resourceCollector
+		if site.CheckResources {
+			resources = newResourceCollector(dbPool, cfg, site)
+		}
 		hooks = resultPersistenceHooks{
+			prepare: ownText.prepare,
+			saved: func(ctx context.Context, res Result) {
+				ownText.saved(ctx, res)
+				if resources != nil {
+					resources.saved(ctx, res)
+				}
+			},
+			finish: func(ctx context.Context) {
+				ownText.apply(ctx)
+				if resources != nil {
+					resources.flush(ctx)
+					site.ResourcesLimited = resources.limited
+				}
+			},
 			before: func(ctx context.Context, tx pgx.Tx) error { return lockSiteOwner(ctx, tx, cfg) },
 			after: func(ctx context.Context, tx pgx.Tx, res Result) error {
 				return persistSiteDiscovery(ctx, tx, cfg, site, res)
@@ -601,6 +622,18 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 				return exitCanceled
 			}
 			return exitFatal
+		}
+	}
+	// Сторінки вже перевірено, тому подальші уточнення не змінюють підсумок аудиту.
+	if err := measureCalmResponses(workCtx, dbPool, cfg, pageHTTPClient); err != nil && workCtx.Err() == nil {
+		logger.Warn("Не вдалося повторно виміряти найповільніші сторінки", "error", sanitizeError(err))
+	}
+	if site != nil {
+		if origin, err := url.Parse(site.Origin); err == nil {
+			hostPolicies.allowStaticPace(origin, staticFileInterval)
+		}
+		if err := checkSiteResources(workCtx, dbPool, cfg, site, pageHTTPClient, robotsHTTPClient, robotsCache, reachability); err != nil && workCtx.Err() == nil {
+			logger.Warn("Не вдалося перевірити картинки, файли та зовнішні посилання", "error", sanitizeError(err))
 		}
 	}
 	if targetSnapshot.Failed > 0 || streamSummary.Skipped > 0 || summary.Failed > 0 {

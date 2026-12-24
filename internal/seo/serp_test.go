@@ -12,7 +12,7 @@ func TestSERPWidthThresholds(t *testing.T) {
 		width int
 		want  string
 	}{
-		{580, "Recommended"}, {581, "Borderline"}, {600, "Borderline"}, {601, "High truncation risk"},
+		{1, "Too Short"}, {199, "Too Short"}, {200, "Recommended"}, {580, "Recommended"}, {581, "Borderline"}, {600, "Borderline"}, {601, "High truncation risk"},
 	} {
 		if got := titleWidthStatus(1, &tt.width); got != tt.want {
 			t.Errorf("title %d: %s", tt.width, got)

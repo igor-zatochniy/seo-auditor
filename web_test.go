@@ -170,9 +170,9 @@ func TestWebQueryValidation(t *testing.T) {
 }
 
 func TestFullReportAndCSVSecurity(t *testing.T) {
-	private := reportRecord{"title": "Visit https://example.com/?token=private-test", "safe_url": "https://example.com/?id=private-id"}
+	private := reportRecord{"title": "Visit https://example.com/?token=private-test", "safe_url": "https://example.com/?session=private-id&page=2"}
 	encoded, _ := json.Marshal(sanitizeReportRecord(private))
-	if strings.Contains(string(encoded), "private-test") || strings.Contains(string(encoded), "private-id") {
+	if strings.Contains(string(encoded), "private-test") || strings.Contains(string(encoded), "private-id") || !strings.Contains(string(encoded), "page=2") {
 		t.Fatal("text URL redaction failed")
 	}
 	record := reportRecord{"safe_url": "https://example.com/", "title": `<script>alert("x")</script>`, "description": "=HYPERLINK(\"https://evil.example\")", "target_id": json.Number("9007199254740993"), "canonical_url": "https://example.com/", "title_truncated": true}

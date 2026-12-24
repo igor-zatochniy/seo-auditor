@@ -176,6 +176,10 @@ func (s *webServer) progress(w http.ResponseWriter, r *http.Request) {
 			webDBError(w, err)
 			return
 		}
+		if err := addResourcePhase(r.Context(), s.pool, &p); err != nil {
+			webDBError(w, err)
+			return
+		}
 	}
 	writeWebJSON(w, 200, p)
 }

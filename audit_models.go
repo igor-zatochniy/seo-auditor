@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 type Result struct {
@@ -54,3 +55,10 @@ type urlStreamSummary struct {
 }
 
 type targetURLBatchClaimer func(ctx context.Context, limit int) ([]targetURLRecord, error)
+
+// shortContentType прибирає зайві параметри та обмежує довжину заголовка.
+func shortContentType(value string) string {
+	value, _, _ = strings.Cut(value, ";")
+	value, _, _ = limitStorageString(strings.ToLower(strings.TrimSpace(value)), 100)
+	return value
+}

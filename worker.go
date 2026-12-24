@@ -96,6 +96,7 @@ func worker(
 			if restart, stop := restartAfter(target, start, err); stop {
 				return
 			} else if restart {
+				robotsCache.forgetFailure(target.RequestURL)
 				continue
 			}
 			wrappedErr := fmt.Errorf("worker %d cannot verify robots.txt for %s: %s", id, target.SafeURL, sanitizeError(err))
@@ -332,12 +333,16 @@ func worker(
 		if err := validateHTMLContentType(contentType); err != nil {
 			resp.Body.Close()
 			reqCancel()
-			workerLogger.Warn("Пропущено непідтримуваний тип контенту", "target_id", target.TargetID, "url", target.SafeURL, "content_type", contentType)
+			// Сервер віддав файл із кодом 200: це не збій, просто HTML-метрик немає.
+			workerLogger.Info("Адреса віддає файл, а не HTML", "target_id", target.TargetID, "url", target.SafeURL, "content_type", contentType)
+			baseData.ScanStatus = scanStatusFile
+			baseData.Checks = &seo.PageChecks{ContentType: shortContentType(contentType), Security: seo.ReadSecurityHeaders(resp.Header)}
+			if resp.ContentLength >= 0 {
+				size := resp.ContentLength
+				baseData.Checks.ContentLength = &size
+			}
 			baseData.Duration = time.Since(start)
-			wrappedErr := fmt.Errorf("worker %d skipped unsupported content type %q for %s: %s", id, contentType, target.SafeURL, sanitizeError(err))
-			result := failedScanResult(baseData, errorCodeUnsupportedContentType, wrappedErr)
-			result.Target = target
-			results <- result
+			results <- Result{Target: target, Data: baseData}
 			continue
 		}
 
@@ -365,6 +370,9 @@ func worker(
 		)
 		data.HTTPResponseStatus = httpStatus(resp.StatusCode)
 		data.URLSignals = baseData.URLSignals
+		if data.Checks != nil {
+			data.Checks.ContentType, data.Checks.Security = shortContentType(contentType), seo.ReadSecurityHeaders(resp.Header)
+		}
 		data.HTTPETag = safeHTTPValidator(resp.Header.Get("ETag"), 1024)
 		data.HTTPLastModified = safeHTTPValidator(resp.Header.Get("Last-Modified"), 128)
 		resp.Body.Close()
