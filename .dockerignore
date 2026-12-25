@@ -5,6 +5,9 @@ web/e2e/node_modules
 .git
 .gocache
 bin/
+dist/
+packaging/
+*.syso
 coverage.out
 *.test
 reports/*.html

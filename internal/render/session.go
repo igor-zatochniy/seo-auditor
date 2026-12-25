@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
@@ -56,12 +57,7 @@ func openSession(ctx context.Context, endpoint string) (*browserSession, error) 
 	// Перший Run запускає фонові цикли chromedp, тож має йти з контекстом сесії.
 	abort := context.AfterFunc(ctx, stop)
 	if err = chromedp.Run(root); err == nil {
-		tab, closeTab := chromedp.NewContext(root, chromedp.WithNewBrowserContext())
-		s.closers = append(s.closers, closeTab)
-		if err = chromedp.Run(tab); err == nil {
-			s.tab = tab
-			s.targets = append(s.targets, string(chromedp.FromContext(tab).Target.TargetID))
-		}
+		err = s.openTab(root)
 	}
 	if !abort() && err == nil {
 		err = ctx.Err()
@@ -74,6 +70,26 @@ func openSession(ctx context.Context, endpoint string) (*browserSession, error) 
 		return nil, fmt.Errorf("підключення до Chromium: %w", err)
 	}
 	return s, nil
+}
+
+// openTab відкриває сторінку в окремому профілі. Повний Chrome, на відміну від
+// chrome-headless-shell, не створює вікно для нового профілю, доки про це не попросити.
+func (s *browserSession) openTab(root context.Context) error {
+	browser := cdp.WithExecutor(root, chromedp.FromContext(root).Browser)
+	profile, err := target.CreateBrowserContext().WithDisposeOnDetach(true).Do(browser)
+	if err != nil {
+		return err
+	}
+	s.closers = append(s.closers, func() { _ = target.DisposeBrowserContext(profile).Do(browser) })
+	id, err := target.CreateTarget("about:blank").WithBrowserContextID(profile).WithNewWindow(true).Do(browser)
+	if err != nil {
+		return err
+	}
+	s.targets = append(s.targets, string(id))
+	tab, closeTab := chromedp.NewContext(root, chromedp.WithTargetID(id))
+	s.closers = append(s.closers, closeTab)
+	s.tab = tab
+	return chromedp.Run(tab)
 }
 
 // run виконує команди з обмеженням ctx, але не закриває вкладку, коли він завершиться.

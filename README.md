@@ -1,5 +1,9 @@
 # SEO Auditor
 
+Перевіряє сайт і показує, що виправити: 50 технічних перевірок, список проблем за пріоритетом, порівняння аудитів. Працює на вашому комп'ютері, безкоштовно й без реєстрації.
+
+**[Завантажити для Windows](https://github.com/igor-zatochniy/seo-auditor/releases/latest)** — встановіть і відкрийте, Docker не потрібен. [Про програму для Windows](docs/windows-app.md)
+
 **Типи сторінок, CDN та пакет виправлень:** SEO-звіт має окрему класифікацію товарів/категорій/статей/послуг із підставами, невизначеними станами, правилами шляхів і ручним уточненням. Імпорт CloudFront, Cloudflare, Vercel та налаштованого Fastly показує edge/origin/cache й розбіжності з crawler. GEO-план можна завантажити як Markdown/JSON із датами, HTML/DOM-доказами й критеріями приймання, без автоматичного редагування сайту чи передавання зовнішньому AI. Потрібна міграція **046** та backup. [Формати, обмеження й API](docs/template-cdn-remediation.md).
 
 **Посадкові сторінки Google та структура сайту:** браузерний SEO-звіт має історію фактичних URL за деталізованим CSV GSC (дата/запит/URL/країна/пристрій), сигнали зміни лідера показів і розбіжності з GEO-ціллю, а також дерево розділів із SEO/GEO, GSC-кліками та прикріпленими журналами ботів. Це кандидати для перевірки, не автоматична канібалізація; неповні дані позначаються явно. [CSV, методика й обмеження](docs/search-insights.md).
@@ -244,6 +248,8 @@ API використовує той самий захист сесії та Orig
 
 ## Швидкий старт Windows
 
+Найпростіше — [програма для Windows](docs/windows-app.md) без Docker. Нижче описано запуск у Docker: для сервера, постійних планових аудитів і розробки.
+
 Запустіть Docker Desktop, потім відкрийте **`start-auditor.cmd`**. Launcher створить `.env`, якщо його немає, з випадковими паролем PostgreSQL, HMAC-ключем і web access token. Наявні DB credentials не змінюються. Після `docker compose up -d --build --wait` відкриється браузер: **http://127.0.0.1:8080**.
 
 1. Виберіть **Список URL** або **Site Crawl**. Для Site Crawl задайте стартовий URL, ліміт сторінок, глибину та використання sitemap. У полі **Не сканувати адреси, що містять** перелічіть через кому непотрібні частини адрес, наприклад `/ru/, ?`: такі сторінки не запитуються, а у вкладці **Повнота обходу** позначені як виключені. Прапорець **Пропускати однотипні сторінки з параметрами** увімкнено: сортування й фільтри обходяться останніми, спершу 20 сторінок кожного набору параметрів. Якщо щонайменше 95 % вибірки закрито від індексації або має canonical на іншу адресу, решта пропускається; самостійні сторінки проходять усі. Прапорець **Перевіряти картинки, файли та зовнішні посилання** також увімкнено: після обходу сторінок аудитор до 3 хвилин перевіряє кожну таку адресу один раз.
@@ -419,7 +425,7 @@ Docker Compose
     └── PostgreSQL -> paginated API / analytics / streaming HTML + CSV
 ```
 
-Код розділено за межами відповідальності: `main.go` відповідає за lifecycle, shutdown і orchestration; `internal/config` ізолює runtime configuration та fail-fast validation; `internal/crawler` містить URL normalization, transport-level SSRF guard і HTTP client primitives; `internal/robots` відповідає за robots.txt path matching; `internal/seo` витягує HTML/SEO метрики. PostgreSQL boundary винесено з entrypoint у `audit_storage.go`, `audit_targets.go`, `audit_results.go` і `migrations.go`: ці файли відповідають за lifecycle запусків, snapshot цілей, persistence результатів і schema migrations.
+Код розділено за межами відповідальності: `main.go` відповідає за lifecycle, shutdown і orchestration; `internal/config` ізолює runtime configuration та fail-fast validation; `internal/crawler` містить URL normalization, transport-level SSRF guard і HTTP client primitives; `internal/robots` відповідає за robots.txt path matching; `internal/desktop` запускає застосунок без Docker: власний PostgreSQL, вікно й браузер для JavaScript; `internal/seo` витягує HTML/SEO метрики. PostgreSQL boundary винесено з entrypoint у `audit_storage.go`, `audit_targets.go`, `audit_results.go` і `migrations.go`: ці файли відповідають за lifecycle запусків, snapshot цілей, persistence результатів і schema migrations.
 
 ## Структура репозиторію
 
@@ -427,7 +433,9 @@ Docker Compose
 .
 ├── .github/
 │   └── workflows/
-│       └── ci.yml
+│       ├── ci.yml
+│       ├── quality-gate.yml
+│       └── windows.yml
 ├── docs/
 │   ├── audit-summary.svg
 │   └── example-result.md
@@ -450,8 +458,10 @@ Docker Compose
 ├── internal/
 │   ├── config/
 │   ├── crawler/
+│   ├── desktop/             програма для Windows: вікно, база, браузер
 │   ├── robots/
 │   └── seo/
+├── packaging/windows/       збірка програми та установщик
 ├── .dockerignore
 ├── .env.example
 ├── .gitignore

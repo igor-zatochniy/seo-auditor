@@ -76,6 +76,9 @@ func (b *resourceBroker) serve(ctx context.Context, requests <-chan *fetch.Event
 
 // plan вирішує, звідки взяти файл. Викликається по черзі, тому рахує запити точно.
 func (b *resourceBroker) plan(request *fetch.EventRequestPaused) func(context.Context) (Resource, error) {
+	if tabIcon(request) {
+		return func(context.Context) (Resource, error) { return Resource{Status: http.StatusNoContent}, nil }
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.result.Requests++
@@ -133,6 +136,13 @@ func (b *resourceBroker) answer(ctx context.Context, request *fetch.EventRequest
 	if err := b.session.run(ctx, b.session.tab, fulfill); err != nil && ctx.Err() == nil && !strings.Contains(err.Error(), "Invalid InterceptionId") {
 		b.block(request, &ResourceFailure{Code: "fulfill_failed"})
 	}
+}
+
+// tabIcon: повний Chrome, на відміну від chrome-headless-shell, сам завантажує іконку вкладки.
+// Сторінка її не просила, тому до файлів сторінки вона не належить.
+func tabIcon(request *fetch.EventRequestPaused) bool {
+	accept, _ := request.Request.Headers["Accept"].(string)
+	return request.ResourceType == network.ResourceTypeOther && strings.HasPrefix(accept, "image/")
 }
 
 // readPreflight: перед GET до іншого домену з власними заголовками браузер питає в сервера дозволу.

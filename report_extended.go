@@ -10,8 +10,11 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"mime"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
@@ -275,7 +278,9 @@ func (s *webServer) export(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="seo-audit-`+id+`.`+format+`"`)
+	if !setExportName(w, r, tx, run, "seo-audit", format) {
+		return
+	}
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		err = writeCSVReport(w, visit)
@@ -288,6 +293,24 @@ func (s *webServer) export(w http.ResponseWriter, r *http.Request) {
 		slog.Error("Не вдалося завершити експорт", "run_id", id, "error", sanitizeError(err))
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// setExportName називає файл так, щоб його легко було впізнати серед інших: сайт, дата й час аудиту.
+func setExportName(w http.ResponseWriter, r *http.Request, q reportQuerier, run webRun, kind, extension string) bool {
+	var origin string
+	if err := q.QueryRow(r.Context(), `SELECT COALESCE((SELECT origin FROM audit_site_crawls WHERE run_id=$1),'')`, run.ID).Scan(&origin); err != nil {
+		webDBError(w, err)
+		return false
+	}
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": exportName(kind, origin, run.StartedAt.Local(), extension)}))
+	return true
+}
+
+func exportName(kind, origin string, started time.Time, extension string) string {
+	if site, err := url.Parse(origin); err == nil && site.Hostname() != "" {
+		kind += "-" + strings.ReplaceAll(strings.TrimPrefix(site.Hostname(), "www."), ":", "-")
+	}
+	return kind + "-" + started.Format("2006-01-02-1504") + "." + extension
 }
 
 func (s *webServer) exportIssues(w http.ResponseWriter, r *http.Request, q reportQuerier, run webRun, asCSV bool) {
@@ -303,7 +326,9 @@ func (s *webServer) exportIssues(w http.ResponseWriter, r *http.Request, q repor
 			return
 		}
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="seo-issues-`+run.ID+`.`+extension+`"`)
+	if !setExportName(w, r, q, run, "seo-issues", extension) {
+		return
+	}
 	w.Header().Set("Content-Type", contentType)
 	var err error
 	if asCSV {

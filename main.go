@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -11,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/igor-zatochniy/seo-auditor/internal/desktop"
+	"github.com/igor-zatochniy/seo-auditor/internal/render"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -57,35 +61,48 @@ func main() {
 	os.Exit(run())
 }
 
-func run() (exitCode int) {
-	mode := "run"
+// defaultMode — режим без аргументів. Збірка програми для Windows замінює його на desktop.
+var defaultMode = "run"
+
+func run() int {
+	mode := defaultMode
 	if len(os.Args) > 1 {
 		mode = os.Args[1]
 	}
-	if mode == "retention" {
+	switch mode {
+	case "retention":
 		return runRetentionCommand(os.Args[2:])
+	case "desktop":
+		return desktop.Run(func(ctx context.Context, log io.Writer, listen func() (net.Listener, error)) int {
+			return runAuditor(ctx, "serve", log, listen)
+		})
+	case "quit":
+		return desktop.Quit()
+	case "run", "serve":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runAuditor(ctx, mode, os.Stdout, nil)
 	}
-	if mode != "run" && mode != "serve" {
-		slog.Error("Невідомий режим; використовуйте run або serve")
-		return exitFatal
-	}
-	bootstrapLogger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.Error("Невідомий режим; використовуйте run, serve або desktop")
+	return exitFatal
+}
+
+// runAuditor готує базу й виконує один режим. listen потрібен лише serve, якому порт уже відкрили.
+func runAuditor(signalCtx context.Context, mode string, log io.Writer, listen func() (net.Listener, error)) (exitCode int) {
+	bootstrapLogger := slog.New(slog.NewJSONHandler(log, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(bootstrapLogger)
 	cfg, err := loadConfig()
 	if err != nil {
 		slog.Error("Некоректна конфігурація рантайму", "error", err)
 		return exitFatal
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	logger := slog.New(slog.NewJSONHandler(log, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	if mode == "run" {
 		logger = logger.With("run_id", cfg.RunID)
 	}
 	slog.SetDefault(logger)
 
 	slog.Info("Запускається етичний SEO-аудитор")
-
-	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	slog.Info(
 		"Конфігурацію рантайму ініціалізовано",
@@ -206,7 +223,7 @@ func run() (exitCode int) {
 
 	defer dbPool.Close()
 	if mode == "serve" {
-		return serveAuditor(signalCtx, dbPool, cfg)
+		return serveAuditor(signalCtx, dbPool, cfg, listen)
 	}
 	if err := createAuditRun(signalCtx, dbPool, &cfg); err != nil {
 		slog.Error("Не вдалося зареєструвати запуск аудиту", "error", err)
@@ -300,6 +317,9 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 		}
 	}()
 
+	if cfg.RenderJavaScript {
+		render.WarmUp(workCtx, cfg.RenderBrowserURL)
+	}
 	var err error
 	site, err = loadSiteCrawl(workCtx, dbPool, cfg)
 	if err != nil {

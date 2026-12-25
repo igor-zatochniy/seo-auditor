@@ -33,6 +33,9 @@ const MaxRequests = 256
 const MaxResourceBytes = 2 << 20
 const MaxTransferBytes = 16 << 20
 
+// warmUpTimeout вистачає, щоб Chrome уперше створив свій профіль на повільному диску.
+const warmUpTimeout = 45 * time.Second
+
 // ErrUnavailable — Chromium не відповідає взагалі, а не лише на одній сторінці.
 var ErrUnavailable = errors.New("браузер Chromium недоступний")
 
@@ -342,7 +345,17 @@ func sameBrowserURL(left, right string) bool {
 	return l != "" && l == r
 }
 
+// WarmUp чекає, доки браузер відповість уперше. У програмі без Docker він запускається разом з
+// аудитом, і без цього перша сторінка лишилася б без JavaScript. Помилку покаже сама сторінка.
+func WarmUp(ctx context.Context, endpoint string) {
+	_, _ = debuggerURLWithin(ctx, endpoint, warmUpTimeout)
+}
+
 func debuggerURL(ctx context.Context, endpoint string) (string, error) {
+	return debuggerURLWithin(ctx, endpoint, 5*time.Second)
+}
+
+func debuggerURLWithin(ctx context.Context, endpoint string, timeout time.Duration) (string, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil {
 		return "", errors.New("некоректна адреса Chromium")
@@ -354,9 +367,9 @@ func debuggerURL(ctx context.Context, endpoint string) (string, error) {
 	}
 	// CDP приймає лише IP/localhost у Host; TCP-адреса лишається налаштованим сервісом.
 	req.Host = "localhost"
-	transport := &http.Transport{Proxy: nil, ResponseHeaderTimeout: 5 * time.Second}
+	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)

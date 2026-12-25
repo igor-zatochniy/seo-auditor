@@ -1,0 +1,83 @@
+name: Windows program
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis binutils-mingw-w64-x86-64 zip unzip
+
+      - name: Build program, archive and installer
+        run: packaging/windows/build.sh
+
+      - name: Keep the files
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: seo-auditor-windows
+          path: |
+            dist/SEO-Auditor-*
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  test:
+    name: Install and run
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Get the files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: seo-auditor-windows
+          path: dist
+
+      - name: Check Windows code
+        run: go vet . ./internal/desktop
+
+      - name: Test database, browser and data folder
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-Item dist/SEO-Auditor-*-portable.zip) portable
+          $env:SEO_AUDITOR_PGSQL = "$PWD\portable\SEO Auditor\pgsql\bin"
+          $env:SEO_AUDITOR_BROWSER = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+          go test -count=1 -v ./internal/desktop
+
+      - name: Install, open, update and remove the program
+        shell: pwsh
+        run: ./packaging/windows/installer_test.ps1 -Installer (Get-Item dist/SEO-Auditor-*-setup.exe)
