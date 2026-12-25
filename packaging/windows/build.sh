@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Збирає SEO Auditor для Windows: теку програми, портативний архів, установщик і контрольні суми.
+# Збирає SEO Auditor для Windows: теку програми, портативний архів, інсталятор і контрольні суми.
 # Працює на Linux. Потрібні Go, curl, zip, unzip, makensis (NSIS 3) і windres з mingw-w64:
 #   sudo apt-get install nsis binutils-mingw-w64-x86-64 zip unzip
 # Номер версії береться з version.txt; інший можна вказати першим аргументом.
@@ -65,7 +65,7 @@ GOOS=windows GOARCH=amd64 go list -deps -f '{{with .Module}}{{if .Dir}}{{.Path}}
   cp "$license" "$program/licenses/go/${module//\//_}.txt"
 done
 
-echo "Архів і установщик"
+echo "Архів та інсталятор"
 size=$(du -sk "$program" | cut -f1)
 (cd "$here" && makensis -V2 -INPUTCHARSET UTF8 "-DVERSION=$version" "-DSIZE=$size" "-DPROGRAM=$program" "-DOUTPUT=$output/SEO-Auditor-$version-setup.exe" installer.nsi)
 mkdir "$program/data"
