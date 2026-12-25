@@ -33,10 +33,13 @@ func decodeWebJSON(w http.ResponseWriter, r *http.Request, limit int64, dest any
 	return true
 }
 
+// ready також каже, чи триває аудит: програма для Windows питає про це перед закриттям.
 func (s *webServer) ready(w http.ResponseWriter, r *http.Request) {
+	running := false
 	if s.manager != nil {
 		s.manager.mu.Lock()
 		closed := s.manager.closed || s.manager.root.Err() != nil
+		running = s.manager.active != ""
 		s.manager.mu.Unlock()
 		if closed {
 			writeWebError(w, 503, "stopping", "Сервіс завершується")
@@ -51,7 +54,7 @@ func (s *webServer) ready(w http.ResponseWriter, r *http.Request) {
 		webDBError(w, err)
 		return
 	}
-	writeWebJSON(w, 200, map[string]string{"status": "ready"})
+	writeWebJSON(w, 200, map[string]any{"status": "ready", "audit_running": running})
 }
 func (s *webServer) submit(w http.ResponseWriter, r *http.Request) {
 	select {

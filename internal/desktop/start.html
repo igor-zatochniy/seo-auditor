@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SEO Auditor</title>
+<style>
+  :root{color-scheme:light;--bg:#f6f8f9;--ink:#222b31;--muted:#627179;--line:#dde5e7;--accent:#087f68}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Segoe UI",sans-serif}
+  main{width:min(420px,calc(100% - 48px));text-align:center}
+  svg{width:72px;height:72px;display:block;margin:0 auto 24px}
+  h1{font-size:28px;line-height:1.2;margin:0 0 8px}
+  p{margin:0;color:var(--muted);min-height:3em}
+  .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:28px 0 18px}
+  .bar i{display:block;width:40%;height:100%;border-radius:3px;background:var(--accent);animation:run 1.4s ease-in-out infinite}
+  @keyframes run{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+  @media (prefers-reduced-motion:reduce){.bar i{width:100%;opacity:.5;animation:none}}
+</style>
+</head>
+<body>
+<main>
+  <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#1c1b20"/><rect x="42" y="42" width="80" height="80" rx="22" fill="#a9d3ff"/><rect x="134" y="42" width="80" height="80" rx="22" fill="#edcd8f"/><rect x="42" y="134" width="80" height="80" rx="22" fill="#a9d3ff"/><rect x="134" y="134" width="80" height="80" rx="22" fill="#ff7a6b"/></svg>
+  <h1>SEO Auditor</h1>
+  <div class="bar" role="progressbar" aria-label="Запуск програми"><i></i></div>
+  <p id="step" role="status">Запускаємо програму…</p>
+</main>
+<script>
+  const step = document.getElementById("step");
+  // Токен лишається у фрагменті адреси: після перезавантаження його прочитає сам застосунок.
+  async function check() {
+    try {
+      const answer = await fetch("/readyz", {cache: "no-store"});
+      if (answer.ok) return location.reload();
+      const text = (await answer.json()).step;
+      if (text) step.textContent = text;
+    } catch {}
+    setTimeout(check, 250);
+  }
+  check();
+</script>
+</body>
+</html>

@@ -169,6 +169,20 @@ func TestWebQueryValidation(t *testing.T) {
 	}
 }
 
+func TestExportNameTellsSiteAndTime(t *testing.T) {
+	started := time.Date(2026, 12, 25, 9, 5, 0, 0, time.UTC)
+	for origin, want := range map[string]string{
+		"https://www.newtea.ua":  "seo-issues-newtea.ua-2026-12-25-0905.html",
+		"http://[::1]:8080":      "seo-issues---1-2026-12-25-0905.html",
+		"http://127.0.0.1:41231": "seo-issues-127.0.0.1-2026-12-25-0905.html",
+		"":                       "seo-issues-2026-12-25-0905.html",
+	} {
+		if got := exportName("seo-issues", origin, started, "html"); got != want {
+			t.Errorf("%q: %s, очікувалося %s", origin, got, want)
+		}
+	}
+}
+
 func TestFullReportAndCSVSecurity(t *testing.T) {
 	private := reportRecord{"title": "Visit https://example.com/?token=private-test", "safe_url": "https://example.com/?session=private-id&page=2"}
 	encoded, _ := json.Marshal(sanitizeReportRecord(private))

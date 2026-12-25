@@ -38,7 +38,8 @@ type webServer struct {
 	sitemapQueue  sitemapQueueCache
 }
 
-func serveAuditor(ctx context.Context, pool *pgxpool.Pool, cfg Config) int {
+// serveAuditor працює, доки не скасують ctx. Якщо порт уже відкрила програма, його віддає listen.
+func serveAuditor(ctx context.Context, pool *pgxpool.Pool, cfg Config, listen func() (net.Listener, error)) int {
 	ctx, stopBackground := context.WithCancel(ctx)
 	defer stopBackground()
 	wc, err := appconfig.LoadWeb()
@@ -50,7 +51,10 @@ func serveAuditor(ctx context.Context, pool *pgxpool.Pool, cfg Config) int {
 	app := &webServer{pool: pool, cfg: cfg, web: wc, manager: manager, queries: make(chan struct{}, 3), submissions: make(chan struct{}, 1)}
 	server := &http.Server{Addr: wc.Addr, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: max(cfg.ReportExportTimeout, geoOperationTimeout, aiFetchDiagnosticTimeout(cfg)) + 5*time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
-	listener, err := net.Listen("tcp", wc.Addr)
+	if listen == nil {
+		listen = func() (net.Listener, error) { return net.Listen("tcp", wc.Addr) }
+	}
+	listener, err := listen()
 	if err != nil {
 		slog.Error("Не вдалося відкрити web-порт", "error", err)
 		return exitFatal
@@ -176,7 +180,7 @@ func (s *webServer) secure(next http.Handler) http.Handler {
 				}
 			}
 			if len(s.web.AccessToken) < 32 || subtle.ConstantTimeCompare([]byte(token), []byte(s.web.AccessToken)) != 1 {
-				writeWebError(w, 401, "unauthorized", "Відкрийте інтерфейс через start-auditor.cmd")
+				writeWebError(w, 401, "unauthorized", "Відкрийте SEO Auditor ще раз: ярликом програми або файлом start-auditor.cmd")
 				return
 			}
 		}

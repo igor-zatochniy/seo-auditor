@@ -20,6 +20,8 @@ backups/
 # Local build and test artifacts
 .gocache/
 bin/
+dist/
+*.syso
 coverage.out
 *.test
 reports/*.html

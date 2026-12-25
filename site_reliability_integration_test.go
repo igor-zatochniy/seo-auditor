@@ -383,6 +383,9 @@ func TestIssuesExportListsPrioritisedProblems(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(page, "Немає title") || !strings.Contains(page, `id="broken_links"`) || strings.Contains(page, "ZgotmplZ") {
 		t.Fatalf("html: %d", response.Code)
 	}
+	if name := response.Header().Get("Content-Disposition"); !strings.Contains(name, "filename=seo-issues-site.test-") {
+		t.Fatalf("за назвою файлу не видно сайт: %s", name)
+	}
 }
 
 func TestCompetitorAuditFollowsRedirectBetweenWWWAndApex(t *testing.T) {
