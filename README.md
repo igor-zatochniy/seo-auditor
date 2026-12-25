@@ -461,7 +461,7 @@ Docker Compose
 │   ├── desktop/             програма для Windows: вікно, база, браузер
 │   ├── robots/
 │   └── seo/
-├── packaging/windows/       збірка програми та установщик
+├── packaging/windows/       збірка програми та інсталятор
 ├── .dockerignore
 ├── .env.example
 ├── .gitignore

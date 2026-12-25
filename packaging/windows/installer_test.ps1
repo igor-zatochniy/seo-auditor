@@ -40,7 +40,7 @@ function Open-Program {
 
 if (Test-Path $data) { throw "На цьому комп'ютері вже є дані SEO Auditor: $data" }
 
-Assert ((Run $Installer '/S') -eq 0) 'установщик завершився без помилки'
+Assert ((Run $Installer '/S') -eq 0) 'інсталятор завершився без помилки'
 Assert (Test-Path $program) 'програму скопійовано'
 Assert (Test-Path $shortcut) 'ярлик є в меню «Пуск»'
 Assert ((Get-ItemProperty $registration).DisplayName -eq 'SEO Auditor') 'програма є у списку встановлених'

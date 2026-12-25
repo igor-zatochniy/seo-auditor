@@ -1,4 +1,4 @@
-; Установщик SEO Auditor: для поточного користувача, без прав адміністратора. Збирає build.sh.
+; Інсталятор SEO Auditor: для поточного користувача, без прав адміністратора. Збирає build.sh.
 Unicode true
 ManifestDPIAware true
 SetCompressor /SOLID lzma
