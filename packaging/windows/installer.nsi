@@ -25,7 +25,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SEO Auditor"
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
-!define MUI_ABORTWARNING
 !define MUI_WELCOMEFINISHPAGE_BITMAP "welcome.bmp"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "welcome.bmp"
 !define MUI_HEADERIMAGE
@@ -79,7 +78,10 @@ LangString DeleteData ${LANG_ENGLISH} "Also delete your audits, reports and sett
 
 Function .onInit
   ; Програма поки лише українською, тож російськомовній Windows вона ближча за англійську.
-  ${If} $LANGUAGE == 1049
+  ; У $LANGUAGE тут уже запасна мова, тому мову Windows питаємо окремо.
+  System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
+  IntOp $0 $0 & 0x3FF
+  ${If} $0 = 0x19
     StrCpy $LANGUAGE ${LANG_UKRAINIAN}
   ${EndIf}
   ${IfNot} ${RunningX64}
