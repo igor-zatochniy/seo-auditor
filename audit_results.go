@@ -143,7 +143,7 @@ func saveResults(ctx context.Context, dbPool *pgxpool.Pool, results <-chan Resul
 			canonical = ""
 		}
 		if !(cfg.ConditionalRequests && d.HTTPResponseStatus != nil && *d.HTTPResponseStatus == 304 && d.ReusedFromRunID != "") {
-			d.International = secureInternationalEvidence(d.International, canonical, cfg)
+			d.International = secureInternationalEvidence(d.International, canonical, res.Target, cfg)
 		}
 		target := res.Target
 		if target.TargetID == 0 {

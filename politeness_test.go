@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	robotsparser "github.com/igor-zatochniy/seo-auditor/internal/robots"
@@ -495,4 +496,50 @@ func TestStaticPaceKeepsSiteLimits(t *testing.T) {
 	if got := fast(m); got >= 50 {
 		t.Fatalf("обмеження сайту проігноровано: %v", got)
 	}
+}
+
+func TestPageFilesDoNotWaitForCrawlPace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := newHostPolicyManager(time.Second, 4, 16, time.Minute)
+		manager.adaptive = true
+		target, _ := url.Parse("https://example.com/app.js")
+		page, wait := withPageFiles(t.Context())
+		files := func(count int) time.Duration {
+			started := time.Now()
+			for range count {
+				lease, err := manager.acquire(page, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lease.release()
+			}
+			return time.Since(started)
+		}
+		if waited := files(5); waited != 0 {
+			t.Fatalf("файли сторінки чекали %s", waited)
+		}
+		// Перевірка картинок зайняла всі місця, але відкрита сторінка на неї не чекає.
+		var held []*hostLease
+		for range hostStartConcurrency {
+			lease, err := manager.acquire(t.Context(), target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held = append(held, lease)
+		}
+		if waited := files(5); waited != 0 {
+			t.Fatalf("файли сторінки стояли в черзі %s", waited)
+		}
+		for _, lease := range held {
+			lease.release()
+		}
+		// Після відмови сайту звичайний темп діє і для файлів.
+		manager.observeResponse(target, http.StatusTooManyRequests, "", time.Now())
+		if waited := files(3); waited < 2*time.Second {
+			t.Fatalf("після 429 файли не сповільнились: %s", waited)
+		}
+		if waited := time.Duration(wait.total.Load()); waited < 2*time.Second {
+			t.Fatalf("очікування файлів не враховано: %s", waited)
+		}
+	})
 }

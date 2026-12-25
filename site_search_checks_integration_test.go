@@ -5,12 +5,14 @@ package main
 import (
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -283,6 +285,11 @@ func TestRedirectChainsShowTheWholeRoute(t *testing.T) {
 		"site.test/self": "Петля", "site.test/into-loop": "Петля", "site.test/out1": "elsewhere.test/page (не перевірено)",
 		loopEntry(site): "Петля",
 	})
+	if row := strings.Join(site.issues["redirect_links"]["site.test/one"], ""); !strings.Contains(row, "Веде на: http://site.test:"+site.port+"/final") {
+		t.Errorf("відносна адреса редиректу: %s", row)
+	}
+	// Кінцеву сторінку /gone уже описано в маршруті, другий раз її не показуємо.
+	site.expect(t, "http_4xx", nil)
 	base := "http://site.test:" + site.port
 	if rows := strings.Join(site.issues["redirect_chain"]["site.test/a"], ""); !strings.Contains(rows, base+"/a (301) → "+base+"/b (302) → "+base+"/c (308) → "+base+"/final (200)") || !strings.Contains(rows, "Тимчасових редиректів у маршруті: 1") {
 		t.Errorf("повний маршрут: %s", rows)
@@ -658,4 +665,295 @@ func TestMobileVersionIsComparedWithDesktop(t *testing.T) {
 	site = audit(false)
 	site.expect(t, "mobile_differs", nil)
 	site.state(t, "mobile_differs", checkPassed, "Порівняно сторінок із різних розділів: 3, відрізняються: 0.")
+}
+
+// Ситуації зі справжніх сайтів, на яких звіт показував зайве або нічого не пояснював.
+func TestReportSkipsWhatCannotHurtSearch(t *testing.T) {
+	site := auditTestSite(t, siteCrawlOptions{UseSitemaps: true}, func(port func() string) map[string]http.HandlerFunc {
+		return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+			base := "http://site.test:" + port()
+			long := "Достатньо довгий заголовок сторінки номер " + r.URL.Path
+			head := `<title>` + long + `</title><meta name="description" content="Опис ` + r.URL.Path + `"><link rel="canonical" href="` + base + r.URL.RequestURI() + `">`
+			body := `<h1>Заголовок</h1><img src="/logo.png" alt=""><img src="/icon.svg">` + words("слово"+r.URL.Path, 120)
+			links := ""
+			for i := range 9 {
+				links += fmt.Sprintf(`<a href="/p/%d">x</a>`, i)
+			}
+			switch path := r.URL.Path; {
+			case path == "/robots.txt":
+				_, _ = io.WriteString(w, "User-agent: *\nDisallow: /login\nDisallow: /secret\n")
+			case path == "/sitemap.xml":
+				testSitemap(w, base+"/", base+"/secret", base+"/hidden-listed", base+"/alone-hidden", base+"/alone")
+			case path == "/":
+				htmlPage(w, head, body+links+`<a href="/login">x</a><a href="/hidden">x</a><a href="/hidden-listed">x</a><a href="/list?page=2">x</a><a href="/schema">x</a>`)
+			case path == "/p/0":
+				htmlPage(w, head, body+`<img src="/photo.jpg" alt=""><img src="/photo2.jpg" alt="">`)
+			case strings.HasPrefix(path, "/p/"), path == "/alone":
+				htmlPage(w, head, body)
+			case path == "/hidden", path == "/hidden-listed", path == "/list", path == "/alone-hidden":
+				// Без title, опису та H1, із помилковим hreflang — але сторінку й так закрито.
+				htmlPage(w, `<meta name="robots" content="noindex, follow"><link rel="alternate" hreflang="de" href="`+base+`/p/1">`, `коротко<img src="/closed.png">`)
+			case path == "/schema":
+				htmlPage(w, head+`<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"x",}</script>`, body+`<img src="">`)
+			default:
+				http.NotFound(w, r)
+			}
+		}}
+	})
+	base := "http://site.test:" + site.port
+	for _, key := range []string{"title_missing", "description_missing", "h1_missing", "hreflang", "thin_content"} {
+		site.expect(t, key, nil)
+	}
+	site.expect(t, "orphan", map[string]string{"site.test/alone": ""})
+	for path, want := range map[string]string{"/hidden": "Середній", "/hidden-listed": "Високий", "/list?page=2": "Низький"} {
+		if got := issueLevels(t, site, "noindex")[path]; got != want {
+			t.Errorf("noindex %s: %q, очікується %q", path, got, want)
+		}
+	}
+	for path, want := range map[string]string{"/login": "Низький", "/secret": "Середній"} {
+		if got := issueLevels(t, site, "robots_blocked")[path]; got != want {
+			t.Errorf("robots %s: %q, очікується %q", path, got, want)
+		}
+	}
+	site.expect(t, "images_empty_alt", map[string]string{"site.test/": "Картинка з шаблону сайту: " + base + "/logo.png", "site.test/p/0": "Порожній alt: 2 із 4\nНаприклад: " + base + "/photo.jpg"})
+	site.expect(t, "images_alt", map[string]string{"site.test/": "Картинка з шаблону сайту: " + base + "/icon.svg", "site.test/schema": "Без alt: 1 із 3\nАдреси картинки немає"})
+	if rows := strings.Join(site.issues["jsonld"]["site.test/schema"], ""); rows == "" || strings.Contains(rows, "Застережень: 1") || !strings.Contains(strings.ToLower(rows), "json") {
+		t.Errorf("застереження JSON-LD без пояснення: %q", rows)
+	}
+}
+
+func TestUnfinishedPagesAreRequestedAgain(t *testing.T) {
+	var slow, stuck, late atomic.Int64
+	site := auditTestSite(t, siteCrawlOptions{MaxDepth: 2}, func(func() string) map[string]http.HandlerFunc {
+		// Заголовки й початок сторінки приходять одразу, решта — ніколи.
+		freeze := func(w http.ResponseWriter, r *http.Request) {
+			htmlPage(w, "<title>Повільна</title>", "початок")
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+		}
+		return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/":
+				htmlPage(w, "<title>Головна</title>", `<a href="/slow">1</a><a href="/stuck">2</a><a href="/heavy">4</a><a href="/late">5</a><a href="/level/1">3</a>`)
+			case "/slow":
+				if !comparesVersions(r) && slow.Add(1) == 1 {
+					freeze(w, r)
+					return
+				}
+				htmlPage(w, "<title>Повільна</title>", "уся сторінка")
+			case "/late":
+				// Перший байт приходить пізніше за звичайний ліміт.
+				if !comparesVersions(r) {
+					late.Add(1)
+				}
+				time.Sleep(1300 * time.Millisecond)
+				htmlPage(w, "<title>Пізня</title>", "текст")
+			case "/heavy":
+				// Довше за звичайний ліміт, але сторінка все ж відкривається.
+				_, _ = io.WriteString(w, "<html><head><title>Важка</title></head><body>")
+				_ = http.NewResponseController(w).Flush()
+				time.Sleep(1300 * time.Millisecond)
+				_, _ = io.WriteString(w, "кінець</body></html>")
+			case "/stuck":
+				stuck.Add(1)
+				freeze(w, r)
+			case "/level/1":
+				htmlPage(w, "<title>1</title>", `<a href="/level/2">x</a>`)
+			case "/level/2":
+				htmlPage(w, "<title>2</title>", `<a href="/level/3">x</a><a href="/level/4">x</a>`)
+			default:
+				http.NotFound(w, r)
+			}
+		}}
+	}, func(cfg *Config) { cfg.HTTPAttemptTimeout, cfg.HTTPTotalTimeout = time.Second, 3*time.Second })
+	if slow.Load() != 2 || stuck.Load() != 2 || late.Load() < 2 {
+		t.Errorf("запитів: повільна %d, завмерла %d, пізня %d", slow.Load(), stuck.Load(), late.Load())
+	}
+	site.expect(t, "request_failed", map[string]string{"site.test/stuck": "Сервер почав віддавати сторінку, але не віддав її до кінця: сервер не відповів вчасно"})
+	site.expect(t, "not_checked", nil)
+	response := extensionAPI(t, site.app, http.MethodGet, "/api/audits/"+site.id+"/coverage", nil)
+	if body := response.Body.String(); !strings.Contains(body, "глибше 2-го рівня залишилися сторінки (знайдено 2)") || strings.Contains(body, "спрацював ліміт") {
+		t.Errorf("причина неповноти: %s", body)
+	}
+}
+
+func TestManySitemapsAndPaginatedLists(t *testing.T) {
+	site := auditTestSite(t, siteCrawlOptions{UseSitemaps: true}, func(port func() string) map[string]http.HandlerFunc {
+		return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+			base := "http://site.test:" + port()
+			var number int
+			switch path := r.URL.Path; {
+			case path == "/sitemap.xml":
+				w.Header().Set("Content-Type", "application/xml")
+				_, _ = io.WriteString(w, "<sitemapindex>")
+				for i := range 25 {
+					_, _ = fmt.Fprintf(w, "<sitemap><loc>%s/sitemap-%d.xml</loc></sitemap>", base, i)
+				}
+				_, _ = io.WriteString(w, "</sitemapindex>")
+			case strings.HasPrefix(path, "/sitemap-"):
+				_, _ = fmt.Sscanf(path, "/sitemap-%d.xml", &number)
+				testSitemap(w, fmt.Sprintf("%s/item/%d", base, number))
+			case path == "/":
+				htmlPage(w, `<title>Головна сторінка магазину</title><meta name="description" content="Про магазин">`+
+					`<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Головна"}]}</script>`+
+					`<script type="application/ld+json">{"@type":"Organization","name":"Магазин"}</script>`,
+					`<a href="/blog/">Блог</a>`+words("головна", 120))
+			case path == "/blog/", path == "/blog/page/2/", path == "/blog/page/3/":
+				htmlPage(w, `<title>Блог магазину про чай</title><meta name="description" content="Усі статті">`, `<a href="/blog/page/2/">2</a><a href="/blog/page/3/">3</a>`+words("блог"+path, map[bool]int{true: 120, false: 5}[path == "/blog/"]))
+			case path == "/item/1", path == "/item/2":
+				_, _ = io.WriteString(w, `<html lang="`+map[string]string{"/item/1": "uk", "/item/2": "pl"}[path]+`"><head><title>WMS для складу</title></head><body>`+words("склад"+path, 120)+`</body></html>`)
+			case strings.HasPrefix(path, "/item/"):
+				htmlPage(w, `<title>Товар `+path+`</title><meta name="description" content="Опис `+path+`">`, words("товар"+path, 120))
+			default:
+				http.NotFound(w, r)
+			}
+		}}
+	})
+	for _, key := range []string{"title_duplicate", "description_duplicate", "thin_content"} {
+		site.expect(t, key, nil)
+	}
+	site.state(t, "sitemap_errors", checkPassed, "0 із 25")
+	if level := issueLevels(t, site, "jsonld")["/"]; level != "Низький" {
+		t.Errorf("«крихти» головної: %q", level)
+	}
+	if rows := strings.Join(site.issues["jsonld"]["site.test/"], ""); !strings.Contains(rows, "Блок 1, $.itemListElement: ") || !strings.Contains(rows, "Блок 2, $.url: ") {
+		t.Errorf("не видно, який блок JSON-LD виправляти: %q", rows)
+	}
+}
+
+// Старі посилання часто ведуть на http або на адресу без www. Це той самий сайт:
+// сторінка не «сирота», а посилання йде через зайвий редирект.
+func TestLinksToAnotherVersionOfTheSite(t *testing.T) {
+	externalPrivateTargets = true
+	t.Cleanup(func() { externalPrivateTargets = false })
+	site := auditTestSite(t, siteCrawlOptions{UseSitemaps: true, CheckResources: true}, func(port func() string) map[string]http.HandlerFunc {
+		main := func(path string) string { return "http://site.test:" + port() + path }
+		return map[string]http.HandlerFunc{
+			"site.test": func(w http.ResponseWriter, r *http.Request) {
+				other := "http://www.site.test:" + port()
+				switch r.URL.Path {
+				case "/sitemap.xml":
+					_, _ = io.WriteString(w, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>`+main("/")+`</loc></url><url><loc>`+main("/old-post")+`</loc></url></urlset>`)
+				case "/":
+					htmlPage(w, "<title>Головна</title>", `<a href="`+other+`/old-post">Стаття</a><a href="`+other+`/gone">Акція</a><a href="http://shop.test:`+port()+`/closed">Партнер</a>`)
+				case "/old-post":
+					htmlPage(w, "<title>Стаття</title>", "текст")
+				default:
+					http.NotFound(w, r)
+				}
+			},
+			"www.site.test": func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, main(r.URL.Path), http.StatusMovedPermanently)
+			},
+			"shop.test": http.NotFound,
+		}
+	})
+	site.expect(t, "redirect_links", map[string]string{"www.site.test/old-post": "зі сторінки http://site.test:" + site.port + "/ («Стаття»)"})
+	site.expect(t, "broken_links", map[string]string{"site.test/gone": "Посилань зі сторінок: 1"})
+	site.expect(t, "broken_external", map[string]string{"shop.test/closed": "Партнер"})
+	site.expect(t, "orphan", nil)
+	if row := strings.Join(site.issues["redirect_links"]["www.site.test/old-post"], ""); !strings.Contains(row, "основна — http://site.test:"+site.port) {
+		t.Errorf("не названо основну версію: %s", row)
+	}
+}
+
+func TestCanonicalOfParameterVariantsIsNotAProblem(t *testing.T) {
+	site := auditTestSite(t, siteCrawlOptions{}, func(func() string) map[string]http.HandlerFunc {
+		return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/":
+				htmlPage(w, "<title>x</title>", `<a href="/a">a</a><a href="/a?utm_source=x">u</a><a href="/a?sort=price">s</a><a href="/a?current_page=2&type=all">2</a><a href="/b">b</a>`)
+			case "/a", "/b":
+				htmlPage(w, `<title>x</title><link rel="canonical" href="/a">`, "x")
+			default:
+				http.NotFound(w, r)
+			}
+		}}
+	})
+	site.expect(t, "canonical_other", map[string]string{"site.test/b": "http://site.test:" + site.port + "/a", "site.test/a?current_page=2&type=all": "/a"})
+	site.state(t, "canonical_other", checkFailed, "Сторінок із canonical на іншу адресу: 4. З них 2 — адреси з параметрами")
+}
+
+func TestDeepPagesAreOnlyPagesForSearch(t *testing.T) {
+	site := auditTestSite(t, siteCrawlOptions{MaxDepth: 9}, func(func() string) map[string]http.HandlerFunc {
+		return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+			switch path := r.URL.Path; path {
+			case "/robots.txt":
+				_, _ = io.WriteString(w, "User-agent: *\nDisallow: /cart\n")
+			case "/", "/1", "/2", "/3":
+				next := map[string]string{"/": "/1", "/1": "/2", "/2": "/3", "/3": "/4"}[path]
+				htmlPage(w, "<title>x</title>", `<a href="`+next+`">x</a>`)
+			case "/4":
+				htmlPage(w, `<title>x</title><link rel="canonical" href="/4">`, `<a href="/5">5</a><a href="/4?utm_source=x">u</a><a href="/list/page/2">p</a><a href="/closed">c</a><a href="/cart">k</a><a href="/gone">g</a><a href="/moved">m</a><a href="/price.pdf">f</a>`)
+			case "/5", "/list/page/2":
+				htmlPage(w, "<title>x</title>", "x")
+			case "/closed":
+				htmlPage(w, `<title>x</title><meta name="robots" content="noindex">`, "x")
+			case "/moved":
+				http.Redirect(w, r, "/1", http.StatusMovedPermanently)
+			case "/price.pdf":
+				w.Header().Set("Content-Type", "application/pdf")
+				_, _ = io.WriteString(w, "%PDF-1.4")
+			default:
+				http.NotFound(w, r)
+			}
+		}}
+	})
+	site.expect(t, "deep_page", map[string]string{"site.test/4": "Кліків: 4", "site.test/5": "Кліків: 5"})
+}
+
+func TestOneMissedPageDoesNotSpoilTheAudit(t *testing.T) {
+	audit := func(pages, limit int, closed string) checkedSite {
+		return auditTestSite(t, siteCrawlOptions{MaxPages: limit}, func(func() string) map[string]http.HandlerFunc {
+			return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+				switch path := r.URL.Path; {
+				case path == "/":
+					links := closed
+					for i := range pages {
+						links += fmt.Sprintf(`<a href="/p/%d">x</a>`, i)
+					}
+					htmlPage(w, "<title>Головна</title>", links)
+				case path == "/closed":
+					w.WriteHeader(http.StatusForbidden)
+				case strings.HasPrefix(path, "/p/"):
+					htmlPage(w, "<title>Сторінка "+path+"</title>", "текст")
+				default:
+					http.NotFound(w, r)
+				}
+			}}
+		})
+	}
+	closed := `<a href="/closed">x</a>`
+	audit(110, 200, closed).state(t, "title_missing", checkPassed, "Не перевірено сторінок: 1 із 112, сайт їх не показав")
+	audit(20, 200, closed).state(t, "title_missing", checkInsufficient, "сторінок, які сайт не показав")
+	audit(110, 110, "").state(t, "title_missing", checkPassed, "Не перевірено сторінок: 1 із 111, спрацював ліміт аудиту")
+	audit(110, 100, "").state(t, "title_missing", checkInsufficient, "спрацював ліміт сторінок (100)")
+}
+
+// WordPress друкує в посиланнях і sitemap %d2%b3, а в canonical — %D2%B3. На uislab.com через це
+// п'ятнадцять сторінок «поступалися canonical іншій адресі», а дві перевірялися двічі.
+func TestOnePageUnderTwoSpellingsOfItsAddress(t *testing.T) {
+	const lower, upper = "/tg/ta%d2%b3lili%7e/", "/tg/ta%D2%B3lili~/"
+	site := auditTestSite(t, siteCrawlOptions{UseSitemaps: true}, func(port func() string) map[string]http.HandlerFunc {
+		return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+			base := "http://site.test:" + port()
+			switch r.URL.EscapedPath() {
+			case "/sitemap.xml":
+				testSitemap(w, base+"/", base+lower)
+			case "/":
+				htmlPage(w, "<title>Головна</title>", `<a href="`+lower+`">Таҳлил</a><a href="`+upper+`">Таҳлил</a><a href="/tg/taҳlili~/">Таҳлил</a>`)
+			case upper:
+				htmlPage(w, `<title>Таҳлил</title><link rel="canonical" href="`+base+upper+`"><link rel="alternate" hreflang="tg" href="`+base+upper+`"><link rel="alternate" hreflang="x-default" href="`+base+lower+`">`, words("таҳлил", 120))
+			default:
+				http.NotFound(w, r)
+			}
+		}}
+	})
+	for _, key := range []string{"sitemap_errors", "canonical_other", "hreflang", "title_duplicate", "http_4xx", "orphan"} {
+		site.expect(t, key, nil)
+	}
+	var pages int
+	if err := site.app.pool.QueryRow(t.Context(), "SELECT COUNT(*) FROM audit_results WHERE run_id=$1", site.id).Scan(&pages); err != nil || pages != 2 {
+		t.Fatalf("сторінок %d замість 2: %v", pages, err)
+	}
 }

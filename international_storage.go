@@ -11,7 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func secureInternationalEvidence(e *international.Evidence, canonical string, cfg Config) *international.Evidence {
+// alternateFingerprint дає мовній версії ту саму ідентичність, яку має сторінка в
+// обході: https://site і https://site/ — одна адреса. Власну адресу сторінки з
+// переданого списку залишаємо такою, якою її перевіряли.
+func alternateFingerprint(raw string, page AuditTarget, cfg Config) (string, error) {
+	address, err := normalizeTargetURL(raw, cfg.AllowPrivateTargets)
+	if err != nil {
+		return "", err
+	}
+	if normalized, _, err := normalizeSiteURL(address, cfg.AllowPrivateTargets); err == nil {
+		address = normalized
+	}
+	if own, _, err := normalizeSiteURL(page.RequestURL, cfg.AllowPrivateTargets); err == nil && own == address {
+		return hex.EncodeToString(page.Fingerprint), nil
+	}
+	return hex.EncodeToString(fingerprintURL(cfg.TargetFingerprintKey, address)), nil
+}
+
+func secureInternationalEvidence(e *international.Evidence, canonical string, page AuditTarget, cfg Config) *international.Evidence {
 	if e == nil {
 		return nil
 	}
@@ -25,13 +42,8 @@ func secureInternationalEvidence(e *international.Evidence, canonical string, cf
 		a := &v.Links[i]
 		a.LanguageValid = international.ValidLanguage(a.Language)
 		if a.ValidURL {
-			u, err := normalizeTargetURL(a.URL, cfg.AllowPrivateTargets)
-			if err == nil {
-				a.Fingerprint = hex.EncodeToString(fingerprintURL(cfg.TargetFingerprintKey, u))
-			} else {
-				a.ValidURL = false
-				a.Fingerprint = ""
-			}
+			fingerprint, err := alternateFingerprint(a.URL, page, cfg)
+			a.ValidURL, a.Fingerprint = err == nil, fingerprint
 		}
 		a.URL = redactURL(a.URL)
 		if len(a.URL) > 2048 {
@@ -49,8 +61,8 @@ func secureInternationalEvidence(e *international.Evidence, canonical string, cf
 		v.Complete = false
 	}
 	if canonical != "" {
-		if u, err := normalizeTargetURL(canonical, cfg.AllowPrivateTargets); err == nil {
-			v.CanonicalFingerprint = hex.EncodeToString(fingerprintURL(cfg.TargetFingerprintKey, u))
+		if fingerprint, err := alternateFingerprint(canonical, page, cfg); err == nil {
+			v.CanonicalFingerprint = fingerprint
 		}
 	}
 	return &v
@@ -79,7 +91,7 @@ func saveSitemapHreflang(ctx context.Context, pool *pgxpool.Pool, cfg Config, si
 				if err != nil || origin != site.Origin {
 					continue
 				}
-				e := secureInternationalEvidence(records[raw], "", cfg)
+				e := secureInternationalEvidence(records[raw], "", AuditTarget{}, cfg)
 				b, err := json.Marshal(e)
 				if err != nil {
 					return err

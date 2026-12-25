@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
-	"github.com/igor-zatochniy/seo-auditor/internal/seo"
 	"testing"
+	"time"
+
+	"github.com/igor-zatochniy/seo-auditor/internal/seo"
 )
 
 func TestRenderedDiscoveryPreservesRawMetricsAndDeduplicatesGraph(t *testing.T) {
@@ -34,5 +36,12 @@ func TestRenderedDiscoveryIsBoundedAndExplicitlyPartial(t *testing.T) {
 	d.Rendering = nil
 	if _, limited = siteDiscoveryLinks(d, true, false); !limited {
 		t.Fatal("unavailable rendering marked complete")
+	}
+}
+
+func TestSiteGraphBudgetGrowsWithSite(t *testing.T) {
+	cfg := Config{FinalizationTimeout: 30 * time.Second}
+	if small, large := siteGraphBudget(cfg, 100), siteGraphBudget(cfg, maxSitePages); small > time.Minute || large < 10*time.Minute {
+		t.Fatalf("100 сторінок: %s, %d сторінок: %s", small, maxSitePages, large)
 	}
 }

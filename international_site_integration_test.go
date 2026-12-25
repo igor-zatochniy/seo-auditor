@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/igor-zatochniy/seo-auditor/internal/international"
@@ -58,7 +59,7 @@ func TestInternationalSiteCrawlComparesHTMLAndSitemap(t *testing.T) {
 		}
 		found := false
 		for _, i := range p.Issues {
-			found = found || i.Code == "html_sitemap_mismatch"
+			found = found || strings.HasPrefix(i.Code, "html_sitemap_")
 		}
 		if !found {
 			t.Fatal("different HTML/sitemap sets accepted", p)

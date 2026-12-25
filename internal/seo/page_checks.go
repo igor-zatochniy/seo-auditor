@@ -13,13 +13,13 @@ import (
 )
 
 const (
-	MaxDiscoveredResources = 300
+	MaxDiscoveredResources = 1000
 	maxMarkupTypes         = 32
 )
 
 // ChecksVersion зростає, коли розбір HTML збирає нові дані. Старіші результати не
 // доводять, що проблеми немає.
-const ChecksVersion = 2
+const ChecksVersion = 3
 
 // PageChecks — перевірки, для яких не потрібні окремі колонки результату.
 type PageChecks struct {
@@ -36,6 +36,10 @@ type PageChecks struct {
 	HeadBreak      *HeadBreak  `json:"head_break,omitempty"`
 	Canonicals     *Canonicals `json:"canonicals,omitempty"`
 	Pagination     *Pagination `json:"pagination,omitempty"`
+	// EmptyAlt і MissingAlt — адреси картинок: логотип без alt на всьому сайті —
+	// це одна проблема шаблону, а не сотні сторінок.
+	EmptyAlt   []string `json:"empty_alt,omitempty"`
+	MissingAlt []string `json:"missing_alt,omitempty"`
 }
 
 // SecurityHeaders показує лише наявність заголовків, а не якість їхніх правил.
@@ -141,8 +145,12 @@ func (p *pageParser) collectChecks(name []byte, a tagAttributes) {
 	}
 	switch string(name) {
 	case "img":
-		if a.hasAlt && len(bytes.TrimSpace(a.alt)) == 0 {
+		switch {
+		case !a.hasAlt:
+			p.missingAlt = p.addAltImage(p.missingAlt, a)
+		case len(bytes.TrimSpace(a.alt)) == 0:
 			p.imagesEmptyAlt++
+			p.emptyAlt = p.addAltImage(p.emptyAlt, a)
 		}
 		p.addResource(a.src, ResourceImage)
 		// Відкладене завантаження тримає справжню адресу в data-src.
@@ -185,6 +193,34 @@ func (r *noSnippetRegion) end(name []byte) {
 	}
 }
 
+const (
+	maxAltImages     = 150
+	maxAltImageRunes = 300
+	// Два списки разом мають уміститися в 64 КБ, які має рядок результату.
+	maxAltImageBytes = 20 << 10
+)
+
+// addAltImage зберігає повторення: лічильник сторінки рахує кожну картинку.
+func (p *pageParser) addAltImage(list []string, a tagAttributes) []string {
+	source := a.src
+	if len(a.dataSrc) > 0 {
+		source = a.dataSrc
+	}
+	resolved := p.resolveHeadURL(string(source))
+	if len(list) >= maxAltImages || len(bytes.TrimSpace(source)) == 0 || resolved == nil {
+		return list
+	}
+	address, _, _ := boundedString(resolved.String(), maxAltImageRunes)
+	size := len(address)
+	for _, item := range list {
+		size += len(item) + 4
+	}
+	if size > maxAltImageBytes {
+		return list
+	}
+	return append(list, address)
+}
+
 func (p *pageParser) addResource(raw []byte, kind string) {
 	value := strings.TrimSpace(string(raw))
 	if !p.collectLinks || value == "" || len(value) > MaxDiscoveredURLBytes || len(p.data.Resources) >= MaxDiscoveredResources || p.documentBaseURL == nil {
@@ -204,7 +240,7 @@ func (p *pageParser) addResource(raw []byte, kind string) {
 		return
 	}
 	resolved.Host, resolved.Fragment, resolved.RawFragment = authority, "", ""
-	resolved.RawQuery = crawler.EncodeQuery(resolved.RawQuery)
+	crawler.NormalizeEscapes(resolved)
 	address := resolved.String()
 	if _, seen := p.resourceURLs[address]; seen {
 		return
@@ -221,5 +257,6 @@ func (p *pageParser) finishChecks() {
 	p.data.PageText = &p.geo.pageText
 	p.data.Checks = &PageChecks{Version: ChecksVersion, NoSnippetWords: p.noSnippet.words.Count(),
 		HeadBreak: p.head.result(), Canonicals: p.canonicalSet(), Pagination: p.pagination(),
+		EmptyAlt: p.emptyAlt, MissingAlt: p.missingAlt,
 		ImagesEmptyAlt: p.imagesEmptyAlt, Microdata: p.microdata.sorted(), RDFa: p.rdfa.sorted()}
 }

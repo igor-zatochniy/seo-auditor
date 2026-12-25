@@ -68,6 +68,13 @@ func TestSERPWidthUsesProportionalFont(t *testing.T) {
 	if !fallback.approximate || *fallback.Width() != 20 {
 		t.Fatal("unsupported glyph must use marked one-em fallback")
 	}
+	// Невидимі знаки ширини не додають: емодзі з селектором варіанта — один знак.
+	plain, emoji := serpWidthCounter{pixels: 20}, serpWidthCounter{pixels: 20}
+	plain.Write([]byte("KTS ▶ Engineering"))
+	emoji.Write([]byte("KTS ▶\ufe0f Engi\u200bneer\u00ading"))
+	if *plain.Width() != *emoji.Width() {
+		t.Fatalf("невидимі знаки змінили ширину: %d і %d", *plain.Width(), *emoji.Width())
+	}
 }
 
 func TestSERPMetricsBeforeStorageTruncation(t *testing.T) {

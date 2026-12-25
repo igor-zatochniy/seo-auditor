@@ -122,26 +122,34 @@ func TestSitemapDoesNotStarvePaginationAndReportExplainsCoverage(t *testing.T) {
 	if code := executeCapturedAuditRun(ctx, pool, other, false); code != exitSuccess {
 		t.Fatalf("other run exit=%d", code)
 	}
-	unchecked, err := loadResultPage(ctx, pool, cfg.RunID, resultQuery{After: math.MinInt64, Limit: 100, Filter: "unchecked_internal"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundRoot := false
-	for _, row := range unchecked.Rows {
-		if row["safe_url"] == server.URL+"/" {
-			foundRoot = true
-			if fmt.Sprint(row["unchecked_internal_links"]) != "1" {
-				t.Fatal("another run changed the unchecked target count", row)
+	// Другий прохід — аудит, збережений до появи готового лічильника.
+	for _, stored := range []bool{true, false} {
+		if !stored {
+			if _, err = pool.Exec(ctx, "UPDATE audit_site_nodes SET unchecked_internal_links=NULL WHERE run_id=$1", cfg.RunID); err != nil {
+				t.Fatal(err)
 			}
 		}
-	}
-	if !foundRoot {
-		t.Fatal("another run incorrectly satisfied an unchecked target")
+		unchecked, err := loadResultPage(ctx, pool, cfg.RunID, resultQuery{After: math.MinInt64, Limit: 100, Filter: "unchecked_internal"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundRoot := false
+		for _, row := range unchecked.Rows {
+			if row["safe_url"] == server.URL+"/" {
+				foundRoot = true
+				if fmt.Sprint(row["unchecked_internal_links"]) != "1" {
+					t.Fatal("another run changed the unchecked target count", stored, row)
+				}
+			}
+		}
+		if !foundRoot {
+			t.Fatal("another run incorrectly satisfied an unchecked target", stored)
+		}
 	}
 	if _, err = pool.Exec(ctx, "UPDATE audit_site_crawls SET graph_ready=false WHERE run_id=$1", cfg.RunID); err != nil {
 		t.Fatal(err)
 	}
-	unchecked, err = loadResultPage(ctx, pool, cfg.RunID, resultQuery{After: math.MinInt64, Limit: 100, Filter: "unchecked_internal"})
+	unchecked, err := loadResultPage(ctx, pool, cfg.RunID, resultQuery{After: math.MinInt64, Limit: 100, Filter: "unchecked_internal"})
 	if err != nil || len(unchecked.Rows) != 0 {
 		t.Fatalf("unchecked filter must wait for the graph: %d rows, err=%v", len(unchecked.Rows), err)
 	}

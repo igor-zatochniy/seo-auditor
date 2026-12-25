@@ -12,19 +12,22 @@ import (
 )
 
 type geoCollector struct {
-	diagnostics           *structureddata.Collector
-	regions               [3]geoRegion
-	pageText              duplicates.PageText
-	state                 geoContentState
-	stack                 []geoFrame
-	mainSeen, articleSeen bool
-	jsonLD                bool
-	jsonText              []byte
-	jsonBytes             int
-	types                 map[string]bool
-	signals               geo.Signals
-	entityNodes           []schemaEntityNode
-	entityIncomplete      bool
+	diagnostics      *structureddata.Collector
+	regions          [3]geoRegion
+	pageText         duplicates.PageText
+	state            geoContentState
+	stack            []geoFrame
+	mainSeen         bool
+	articles         int
+	articleTitle     bool
+	teaserTitle      bool
+	jsonLD           bool
+	jsonText         []byte
+	jsonBytes        int
+	types            map[string]bool
+	signals          geo.Signals
+	entityNodes      []schemaEntityNode
+	entityIncomplete bool
 }
 
 func newGEOCollector() geoCollector {
@@ -185,7 +188,7 @@ func (g *geoCollector) result() *geo.Signals {
 	s.ContentSource = "body"
 	if g.mainSeen && g.regions[1].content.RuneCount() > 0 {
 		index, s.ContentSource = 1, "main"
-	} else if g.articleSeen && g.regions[2].content.RuneCount() > 0 {
+	} else if g.articleIsContent() {
 		index, s.ContentSource = 2, "article"
 	}
 	r := &g.regions[index]
@@ -206,6 +209,23 @@ func (g *geoCollector) result() *geo.Signals {
 	sort.Strings(s.SchemaTypes)
 	s.Entities = g.entitySample()
 	return &s
+}
+
+// minArticleWords відрізняє статтю без H1 від картки з анонсом.
+const minArticleWords = 100
+
+// articleIsContent перевіряє, що article містить саму сторінку. Теми сайтів
+// позначають цим тегом і картки в блоках «Останні новини» чи «Схожі товари».
+func (g *geoCollector) articleIsContent() bool {
+	article := &g.regions[2]
+	if article.content.RuneCount() == 0 {
+		return false
+	}
+	if g.articleTitle {
+		return !g.teaserTitle
+	}
+	words := article.signature.Words()
+	return g.articles == 1 && (words >= minArticleWords || words*2 >= g.regions[0].signature.Words())
 }
 
 func contentRegion(source string) int {

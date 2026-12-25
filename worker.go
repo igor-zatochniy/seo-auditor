@@ -42,7 +42,7 @@ func worker(
 
 	reachability := hostReachabilityFrom(operationCtx)
 	var repeated *AuditTarget
-	restarts := 0
+	restarts, reload := 0, pageReload{}
 	// restartAfter залишає сторінку на ще одну спробу, якщо зник зв'язок із сайтом.
 	restartAfter := func(target AuditTarget, started time.Time, err error) (restart, stop bool) {
 		if restarts >= maxNetworkPageRestarts {
@@ -56,13 +56,23 @@ func worker(
 		}
 		return restart, waitErr != nil && stopForPoliteness(workerLogger, target, waitErr, fatal)
 	}
+	// reloadSlow дає сторінці, яка не вклалася у звичайний час, одну довшу спробу:
+	// сайт міг завмерти від кількості запитів або готувати саме цю сторінку довго.
+	reloadSlow := func(target AuditTarget, timing *httpTiming, err error) bool {
+		if reload.timeout > 0 || !errors.Is(err, context.DeadlineExceeded) || operationCtx.Err() != nil {
+			return false
+		}
+		reload, repeated = pageReload{timeout: cfg.HTTPTotalTimeout, parallel: max(timing.sent(), 1)}, &target
+		workerLogger.Warn("Сайт не віддав сторінку вчасно; запитуємо її ще раз і чекаємо довше", "target_id", target.TargetID, "url", target.SafeURL, "error", sanitizeError(err))
+		return true
+	}
 
 	for {
 		var target AuditTarget
 		if repeated != nil {
 			target, repeated = *repeated, nil
 		} else {
-			restarts = 0
+			restarts, reload = 0, pageReload{}
 			select {
 			case <-schedulingCtx.Done():
 				workerLogger.Debug("Worker не приймає нові задачі після сигналу зупинки")
@@ -141,6 +151,10 @@ func worker(
 		}
 
 		reqCtx, reqCancel := withRequestBudget(operationCtx, cfg.HTTPTotalTimeout)
+		reloaded := reload.timeout > 0
+		if reloaded {
+			reqCtx = withPageReload(reqCtx, reload)
+		}
 		reqCtx, httpObservation := observeHTTP(reqCtx)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.RequestURL, nil)
 		if err != nil {
@@ -171,7 +185,7 @@ func worker(
 			}
 			if restart, stop := restartAfter(target, start, err); stop {
 				return
-			} else if restart {
+			} else if restart || reloadSlow(target, httpTimingFrom(reqCtx), err) {
 				continue
 			}
 			baseData.Duration = time.Since(start)
@@ -260,6 +274,10 @@ func worker(
 		baseData.URLSignals = crawler.CanonicalHeaders(resp.Header.Values("Link"))
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			redirectURL := resp.Header.Get("Location")
+			// Сервер може відповісти відносною адресою; у звіті потрібна повна.
+			if location, err := resp.Location(); err == nil {
+				redirectURL = location.String()
+			}
 			safeRedirectURL := redactURL(redirectURL)
 			resp.Body.Close()
 			reqCancel()
@@ -368,6 +386,12 @@ func worker(
 			cfg.MaxHTMLBodyBytes,
 			maxHTMLTokenBytes,
 		)
+		if timing := httpTimingFrom(reqCtx); err == nil && timing != nil && baseData.GEO.HTTP != nil {
+			observed := baseData.GEO.HTTP
+			observed.LoadMS = timing.loaded()
+			// Сторінка, яку двічі довелося чекати, повільна й без повторного виміру.
+			observed.Slow = observed.Slow || observed.LoadMS != nil && *observed.LoadMS > slowLoadMS && (reloaded || observed.Parallel <= calmParallelRequests)
+		}
 		data.HTTPResponseStatus = httpStatus(resp.StatusCode)
 		data.URLSignals = baseData.URLSignals
 		if data.Checks != nil {
@@ -389,14 +413,18 @@ func worker(
 		if err != nil {
 			if restart, stop := restartAfter(target, start, err); stop {
 				return
-			} else if restart {
+			} else if restart || reloadSlow(target, httpTimingFrom(reqCtx), err) {
 				continue
+			}
+			code := errorCodeResponseParseFailed
+			if isConnectionFailure(err) {
+				code = errorCodeRequestFailed
 			}
 			data.RobotsAllowed = true
 			data.RobotsOutcome = robotsOutcomeAllowed
 			data.Duration = time.Since(start)
 			wrappedErr := fmt.Errorf("worker %d cannot parse HTML for %s: %s", id, target.SafeURL, sanitizeError(err))
-			result := failedScanResult(data, errorCodeResponseParseFailed, wrappedErr)
+			result := failedScanResult(data, code, wrappedErr)
 			result.Target = target
 			results <- result
 			continue
@@ -404,8 +432,7 @@ func worker(
 
 		data.ScanStatus = scanStatusCompleted
 		if cfg.RenderJavaScript {
-			data.Rendering = renderPageComparison(operationCtx, cfg, target.RequestURL, capture.Bytes(), resp.Header, data, pageClient, robotsClient, robotsCache)
-			data.Rendering.Performance = measurePagePerformance(operationCtx, cfg, target.RequestURL, pageClient, robotsClient, robotsCache)
+			data.Rendering = renderPage(operationCtx, cfg, target.RequestURL, capture.Bytes(), resp.Header, data, pageClient, robotsClient, robotsCache)
 		}
 		if data.GEO != nil {
 			if data.Rendering != nil {

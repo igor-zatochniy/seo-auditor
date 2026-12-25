@@ -23,11 +23,16 @@ const (
 // MAX_CONCURRENT_PER_HOST і RATE_LIMIT_INTERVAL стають стартовими, а реальний
 // темп підбирає hostPolicyManager за відповідями сайту.
 func withCrawlSpeed(cfg Config) Config {
-	if cfg.CrawlSpeed != appconfig.CrawlSpeedMax || cfg.RenderJavaScript {
+	if cfg.CrawlSpeed != appconfig.CrawlSpeedMax {
 		return cfg
 	}
-	cfg.Workers = max(cfg.Workers, speedWorkers(containerMemoryLimit(), cfg))
-	cfg.MaxConcurrentPerHost = max(cfg.MaxConcurrentPerHost, cfg.Workers)
+	parallel := max(cfg.Workers, speedWorkers(containerMemoryLimit(), cfg))
+	// Сторінки з JavaScript відкриває один браузер, тому вони йдуть по черзі. Темп
+	// решти запитів той самий: із паузами між файлами сторінка вантажилася б хвилину.
+	if !cfg.RenderJavaScript {
+		cfg.Workers = parallel
+	}
+	cfg.MaxConcurrentPerHost = max(cfg.MaxConcurrentPerHost, parallel)
 	cfg.RateLimitInterval = min(cfg.RateLimitInterval, maxSpeedInterval)
 	cfg.AdaptiveConcurrency = true
 	return cfg

@@ -24,10 +24,10 @@ func resourceIssue(out *Output, address, kind string, err error) {
 		out.ResourcesTruncated = true
 		return
 	}
-	v := ResourceIssue{URL: address, Type: kind, Code: "resource_error"}
+	v := ResourceIssue{URL: address, Type: kind, Code: failureCode(err)}
 	var failure *ResourceFailure
 	if errors.As(err, &failure) {
-		v.Code, v.HTTP = failure.Code, failure.HTTP
+		v.HTTP = failure.HTTP
 	}
 	if len(v.URL) > 2048 {
 		v.URL = "[URL перевищує ліміт]"

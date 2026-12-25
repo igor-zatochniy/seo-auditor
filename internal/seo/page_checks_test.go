@@ -1,6 +1,7 @@
 package seo
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -64,5 +65,17 @@ func TestReadSecurityHeaders(t *testing.T) {
 	}
 	if got := *ReadSecurityHeaders(http.Header{}); got != (SecurityHeaders{}) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAltImageListFitsTheResultRow(t *testing.T) {
+	var body strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&body, `<img src="/%s/%d.jpg" alt=""><img src="/%s/%d.png">`, strings.Repeat("зображення", 25), i, strings.Repeat("x", 280), i)
+	}
+	checks := parseChecks(t, body.String()).Checks
+	raw, err := json.Marshal(checks)
+	if err != nil || len(raw) > 60<<10 || len(checks.EmptyAlt) == 0 || len(checks.MissingAlt) == 0 {
+		t.Fatalf("size=%d empty=%d missing=%d %v", len(raw), len(checks.EmptyAlt), len(checks.MissingAlt), err)
 	}
 }

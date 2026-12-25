@@ -16,7 +16,7 @@ CRUX_API_KEY=
 
 Зібраний frontier є об'єднанням HTML та DOM-посилань. Однакові спостереження не дублюють edges; повторні однакові посилання, які вже були у HTML, зберігають свою множинність. Граф показує джерело `html`, `rendered` або `both`. Початкові title, description, word count та інші SEO/GEO-метрики не замінюються DOM-значеннями.
 
-Загальний ліміт — 256 посилань на сторінку; HTML має пріоритет. Перевищення або partial/failed rendering позначають неповну discovery, не приховують її. Нові цілі додаються у тій самій транзакції, що й результат сторінки, і під тим самим ownership fence. Зберігаються max pages/depth, same-origin, HMAC дедуплікація, nofollow, robots.txt, DNS/private-IP validation та per-host policy. Resume використовує збережений режим, не нове значення ENV.
+Загальний ліміт — 1000 посилань на сторінку; HTML має пріоритет. Перевищення або partial/failed rendering позначають неповну discovery, не приховують її. Нові цілі додаються у тій самій транзакції, що й результат сторінки, і під тим самим ownership fence. Зберігаються max pages/depth, same-origin, HMAC дедуплікація, nofollow, robots.txt, DNS/private-IP validation та per-host policy. Resume використовує збережений режим, не нове значення ENV.
 
 Це обхід `<a href>` із знімка DOM у наявному обмеженому вікні. Кліки, форми, scroll, POST, cookies користувача, Shadow DOM, усі стани SPA та нескінченні таймери не моделюються. Знімок не є емуляцією Googlebot або доказом індексації.
 

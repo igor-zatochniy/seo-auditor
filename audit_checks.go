@@ -64,9 +64,11 @@ type auditCheckTotal struct {
 
 // checkFacts описує, які дані зібрав саме цей аудит.
 type checkFacts struct {
-	Results, Pages  int64
-	Markup          int64
-	Rendered        int64
+	Results, Pages int64
+	Markup         int64
+	Rendered       int64
+	// RenderError — найчастіша причина, через яку сторінка не відкрилася в браузері.
+	RenderError     string
 	RenderRequested bool
 	Site            bool
 	GraphReady      bool
@@ -83,8 +85,9 @@ func loadCheckFacts(ctx context.Context, q reportQuerier, id string) (*checkFact
 	err := q.QueryRow(ctx, `SELECT COUNT(r.target_id),COUNT(*) FILTER(WHERE `+parsedPagePredicate+`),
 		COUNT(*) FILTER(WHERE `+parsedPagePredicate+` AND (r.checks->>'version')::INT>=`+strconv.Itoa(seo.ChecksVersion)+`),
 		COUNT(*) FILTER(WHERE r.rendering->>'status' IN ('completed','partial')),
+		COALESCE(MODE() WITHIN GROUP (ORDER BY LEFT(r.rendering->>'error',300)) FILTER(WHERE r.rendering->>'status'='failed'),''),
 		(SELECT render_javascript FROM audit_runs WHERE id=$1) FROM audit_results r WHERE r.run_id=$1`, id).
-		Scan(&f.Results, &f.Pages, &f.Markup, &f.Rendered, &f.RenderRequested)
+		Scan(&f.Results, &f.Pages, &f.Markup, &f.Rendered, &f.RenderError, &f.RenderRequested)
 	if err != nil {
 		return nil, fmt.Errorf("read check facts: %w", err)
 	}
@@ -121,7 +124,7 @@ func (f *checkFacts) missing(needs checkNeed) string {
 		return "Sitemap не знайдено або він порожній."
 	case needs&needSitemap != 0 && f.SitemapState != "done":
 		return "Sitemap прочитано не повністю."
-	case needs&(needSitemap|ownScope) == needSitemap|ownScope && f.Coverage != nil && f.Coverage.SitemapChecked < f.Coverage.SitemapKnown:
+	case needs&(needSitemap|ownScope) == needSitemap|ownScope && f.Coverage != nil && f.Coverage.SitemapChecked*100 < f.Coverage.SitemapKnown*99:
 		return fmt.Sprintf("Перевірено адрес sitemap: %d із %d.", f.Coverage.SitemapChecked, f.Coverage.SitemapKnown)
 	case needs&needResources != 0 && f.ResourcesState == resourcesStateDisabled:
 		return "Перевірку картинок, файлів і зовнішніх посилань вимкнено."
@@ -138,7 +141,11 @@ func (f *checkFacts) missing(needs checkNeed) string {
 	case needs&needRendering != 0 && !f.RenderRequested:
 		return "Аудит виконано без JavaScript."
 	case needs&needRendering != 0 && f.Rendered < f.Pages:
-		return fmt.Sprintf("JavaScript виконано на %d із %d сторінок.", f.Rendered, f.Pages)
+		detail := fmt.Sprintf("JavaScript виконано на %d із %d сторінок.", f.Rendered, f.Pages)
+		if f.RenderError != "" {
+			detail += " Найчастіша причина: " + redactText(f.RenderError)
+		}
+		return detail
 	case needs&needResults != 0 && f.Results == 0, needs&needResults == 0 && f.Pages == 0:
 		return "Жодної сторінки не перевірено."
 	case needs&needMarkup != 0 && f.Markup < f.Pages:
@@ -164,6 +171,11 @@ func describeCheck(ctx context.Context, q reportQuerier, id string, issue auditI
 		}
 	case reason != "":
 		check.State, check.Detail = checkInsufficient, reason
+	case issue.needs&ownScope == 0 && facts.Coverage != nil && facts.Coverage.nearlyComplete():
+		check.Detail = "Проблеми не знайдено. " + facts.Coverage.missedNote()
+		if check.Summary != "" {
+			check.Detail = check.Summary
+		}
 	case issue.needs&ownScope == 0 && facts.Coverage != nil && facts.Coverage.Partial:
 		check.State = checkInsufficient
 		check.Detail = "На перевірених сторінках проблеми немає, але сайт перевірено не повністю"

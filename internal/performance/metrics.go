@@ -12,8 +12,10 @@ type Result struct {
 	ObservedMS int64    `json:"observed_ms"`
 	Requests   int      `json:"requests"`
 	Blocked    int      `json:"blocked"`
-	Error      string   `json:"error,omitempty"`
-	Warnings   []string `json:"warnings,omitempty"`
+	// Lost — з них файли, без яких показники могли вийти не такими, як у відвідувача.
+	Lost     int      `json:"lost"`
+	Error    string   `json:"error,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func Rating(value *float64, good, poor float64) string {
@@ -37,7 +39,7 @@ func (r *Result) Classify() {
 	if r.CLSRating == "unknown" {
 		r.CLS = nil
 	}
-	if r.Status != "failed" && (r.LCPRating == "unknown" || r.CLSRating == "unknown" || r.Blocked > 0 || len(r.Warnings) > 0) {
+	if (r.Status == "completed" || r.Status == "partial") && (r.LCPRating == "unknown" || r.CLSRating == "unknown") {
 		r.Status = "partial"
 	}
 }

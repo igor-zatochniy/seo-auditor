@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -290,6 +291,55 @@ func TestRetryRoundTripperHoldsHostSlotUntilResponseBodyCloses(t *testing.T) {
 		t.Fatalf("third request failed after releasing host slot: %v", err)
 	}
 	_ = third.Body.Close()
+}
+
+func TestReloadedPageShowsWhetherHostWasOverloaded(t *testing.T) {
+	for name, test := range map[string]struct {
+		takes time.Duration
+		limit int
+	}{"швидка з повтору": {100 * time.Millisecond, 3}, "повільна сама по собі": {4 * time.Second, 4}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				manager := newHostPolicyManager(time.Nanosecond, 8, 16, time.Second)
+				manager.adaptive = true
+				client := &http.Client{Transport: &retryRoundTripper{
+					base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						reader, writer := io.Pipe()
+						go func() {
+							_, _ = writer.Write([]byte("<html>"))
+							select {
+							case <-req.Context().Done():
+								_ = writer.CloseWithError(req.Context().Err())
+							case <-time.After(test.takes):
+								_ = writer.Close()
+							}
+						}()
+						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: reader, Request: req}, nil
+					}),
+					policies: manager,
+					policy:   retryPolicy{attemptTimeout: time.Second},
+				}}
+				ctx := withPageReload(t.Context(), pageReload{timeout: 10 * time.Second, parallel: 4})
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.com/page", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				page, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if body, err := io.ReadAll(page.Body); err != nil || string(body) != "<html>" {
+					t.Fatalf("body=%q error=%v", body, err)
+				}
+				_ = page.Body.Close()
+				for _, state := range manager.states {
+					if state.limit != test.limit {
+						t.Fatalf("limit=%d, want %d", state.limit, test.limit)
+					}
+				}
+			})
+		})
+	}
 }
 
 func TestClampRetryDelayToContextDeadline(t *testing.T) {

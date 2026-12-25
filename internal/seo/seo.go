@@ -229,6 +229,7 @@ func (r *countingReader) Read(buffer []byte) (int, error) {
 }
 
 type tagAttributes struct {
+	id                []byte
 	lang              []byte
 	hreflang          []byte
 	name              []byte
@@ -265,6 +266,8 @@ func readTagAttributes(tokenizer *html.Tokenizer, hasAttributes bool) tagAttribu
 	for hasAttributes {
 		key, value, moreAttributes := tokenizer.TagAttr()
 		switch {
+		case bytes.Equal(key, []byte("id")):
+			attributes.id = value
 		case bytes.Equal(key, []byte("lang")):
 			attributes.lang = value
 		case bytes.Equal(key, []byte("hreflang")):
@@ -360,6 +363,8 @@ type pageParser struct {
 	schemaVocab        bool
 	noSnippet          noSnippetRegion
 	head               headState
+	emptyAlt           []string
+	missingAlt         []string
 }
 
 type documentPhase uint8
@@ -632,7 +637,7 @@ func (p *pageParser) countLink(rawHref []byte) {
 		}
 		return
 	}
-	if p.targetURL != nil && sameNormalizedHost(parsedLink, p.targetURL) {
+	if p.targetURL != nil && sameSiteHost(parsedLink, p.targetURL) {
 		p.data.InternalLinksCount++
 		return
 	}
@@ -1200,7 +1205,7 @@ func isSelfCanonicalWithBase(canonicalURL string, targetParsed, baseURL *url.URL
 		copyValue.Scheme = strings.ToLower(copyValue.Scheme)
 		copyValue.Host = normalizedAuthority(&copyValue)
 		copyValue.Fragment = ""
-		copyValue.RawQuery = crawler.EncodeQuery(copyValue.RawQuery)
+		crawler.NormalizeEscapes(&copyValue)
 		if copyValue.Path == "" {
 			copyValue.Path = "/"
 		}
@@ -1215,6 +1220,11 @@ func sameNormalizedHost(left, right *url.URL) bool {
 		return false
 	}
 	return normalizedAuthority(left) == normalizedAuthority(right)
+}
+
+// sameSiteHost вважає адреси з www і без нього одним сайтом.
+func sameSiteHost(left, right *url.URL) bool {
+	return left != nil && right != nil && strings.TrimPrefix(normalizedAuthority(left), "www.") == strings.TrimPrefix(normalizedAuthority(right), "www.")
 }
 
 func normalizedAuthority(parsed *url.URL) string {

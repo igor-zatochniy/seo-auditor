@@ -36,9 +36,9 @@ func TestBrowserUsesCapturedHTMLAndBroker(t *testing.T) {
 	defer cancel()
 	calls := 0
 	body := `<html><head><title>Before</title></head><body><script src="/app.js"></script></body></html>`
-	out, err := Page(ctx, endpoint, "https://example.com/page", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(ctx context.Context, u string) (Resource, error) {
+	out, err := Page(ctx, endpoint, "https://example.com/page", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(_ context.Context, request Request) (Resource, error) {
 		calls++
-		if u != "https://example.com/app.js" {
+		if request.URL != "https://example.com/app.js" {
 			return Resource{}, errors.New("unexpected resource")
 		}
 		return Resource{200, http.Header{"Content-Type": []string{"text/javascript"}}, []byte(`document.title="After";document.body.insertAdjacentHTML("beforeend","<h1>Rendered heading</h1>")`)}, nil
@@ -56,7 +56,7 @@ func TestBrowserConsoleBurstLimited(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	body := `<html><head><title>Freeze fixture</title></head><body><main>Visible content remains small.</main><script>const s='x'.repeat(64*1024*1024);for(let i=0;i<4;i++)console.log(s,i);</script></body></html>`
-	_, err := Page(ctx, endpoint, "https://example.com/console-burst", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(context.Context, string) (Resource, error) {
+	_, err := Page(ctx, endpoint, "https://example.com/console-burst", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(context.Context, Request) (Resource, error) {
 		return Resource{}, errors.New("unexpected resource request")
 	})
 	if !errors.Is(err, errCDPBudget) {
@@ -64,7 +64,7 @@ func TestBrowserConsoleBurstLimited(t *testing.T) {
 	}
 	// The shared browser must remain usable after closing the hostile session.
 	safe := `<html><head><title>After burst</title></head><body><main>Safe page</main></body></html>`
-	out, err := Page(ctx, endpoint, "https://example.com/after-burst", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(safe)}, 1<<20, func(context.Context, string) (Resource, error) {
+	out, err := Page(ctx, endpoint, "https://example.com/after-burst", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(safe)}, 1<<20, func(context.Context, Request) (Resource, error) {
 		return Resource{}, errors.New("unexpected resource request")
 	})
 	if err != nil || !strings.Contains(out.HTML, "After burst") {
@@ -77,7 +77,7 @@ func TestBrowserAgenticAccessibilityTree(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	body := `<main><form><label for="email">Email</label><input id="email"><input type="text"><button aria-label="Submit">Go</button><button></button></form><form toolname="Search" tooldescription="Search the catalog"></form></main>`
-	out, err := Page(ctx, endpoint, "https://example.com/agentic", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(context.Context, string) (Resource, error) {
+	out, err := Page(ctx, endpoint, "https://example.com/agentic", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(context.Context, Request) (Resource, error) {
 		return Resource{}, errors.New("unexpected resource request")
 	})
 	if err != nil {
@@ -96,7 +96,7 @@ func TestBrowserOversizedAXKeepsRenderedHTML(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	body := `<html><head><title>Preserved SEO</title></head><body><main><div id="label">` + strings.Repeat("a", 32768) + `</div>` + strings.Repeat(`<button aria-labelledby="label">x</button>`, 100) + `</main></body></html>`
-	out, err := Page(ctx, endpoint, "https://example.com/large-ax", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(context.Context, string) (Resource, error) {
+	out, err := Page(ctx, endpoint, "https://example.com/large-ax", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(context.Context, Request) (Resource, error) {
 		return Resource{}, errors.New("unexpected resource request")
 	})
 	if err != nil || !strings.Contains(out.HTML, "Preserved SEO") || out.Agentic == nil || out.Agentic.Status != "unknown" {
@@ -122,7 +122,7 @@ func TestBrowserTimeoutAndDOMLimit(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
 			defer cancel()
 			start := time.Now()
-			_, err := Page(ctx, endpoint, "https://example.com/page", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(tc.body)}, tc.limit, func(context.Context, string) (Resource, error) { return Resource{}, errors.New("blocked") })
+			_, err := Page(ctx, endpoint, "https://example.com/page", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(tc.body)}, tc.limit, func(context.Context, Request) (Resource, error) { return Resource{}, errors.New("blocked") })
 			if err == nil {
 				t.Fatal("missing limit error")
 			}
@@ -173,7 +173,7 @@ func TestBrowserBlocksWritesAndNavigation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	body := `<body><script>fetch('https://example.com/write',{method:'POST',body:'unsafe'}).catch(()=>{});const f=document.createElement('iframe');f.src='http://127.0.0.1:9222/json';document.body.append(f);</script></body>`
-	out, err := Page(ctx, endpoint, "https://example.com/page", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(context.Context, string) (Resource, error) {
+	out, err := Page(ctx, endpoint, "https://example.com/page", "SEO-Test", Resource{200, http.Header{"Content-Type": []string{"text/html"}}, []byte(body)}, 1<<20, func(context.Context, Request) (Resource, error) {
 		t.Error("write or frame reached network broker")
 		return Resource{}, errors.New("blocked")
 	})

@@ -200,7 +200,8 @@ func (s *webServer) secure(next http.Handler) http.Handler {
 			if strings.Contains(r.URL.Path, "/coverage") || strings.HasSuffix(r.URL.Path, "/facets") || strings.Contains(r.URL.Path, "/rules") || strings.HasSuffix(r.URL.Path, "/structure") || strings.Contains(r.URL.Path, "/landing-") || strings.Contains(r.URL.Path, "/search-imports") || strings.Contains(r.URL.Path, "/page-type") || strings.HasSuffix(r.URL.Path, "/cdn-diagnostics") {
 				timeout = 30 * time.Second
 			}
-			if strings.Contains(r.URL.Path, "/export/") {
+			// Перевірки читають той самий звіт, що й експорт списку проблем.
+			if strings.Contains(r.URL.Path, "/export/") || strings.HasSuffix(r.URL.Path, "/checks") {
 				timeout = s.cfg.ReportExportTimeout
 			}
 			// Bulk CSV imports are independent of audit terminal finalization.

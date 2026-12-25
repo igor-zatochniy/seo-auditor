@@ -25,12 +25,13 @@ func TestCrawlSpeedFitsMemoryAndRendering(t *testing.T) {
 	}
 	careful := cfg
 	careful.CrawlSpeed = appconfig.CrawlSpeedCareful
+	if got := withCrawlSpeed(careful); got.Workers != 2 || got.AdaptiveConcurrency || got.RateLimitInterval != 250*time.Millisecond {
+		t.Fatalf("configured limits were ignored: %+v", got)
+	}
 	rendered := cfg
 	rendered.RenderJavaScript = true
-	for _, limited := range []Config{careful, rendered} {
-		if got := withCrawlSpeed(limited); got.Workers != 2 || got.AdaptiveConcurrency || got.RateLimitInterval != 250*time.Millisecond {
-			t.Fatalf("configured limits were ignored: %+v", got)
-		}
+	if got := withCrawlSpeed(rendered); got.Workers != 2 || !got.AdaptiveConcurrency || got.MaxConcurrentPerHost < 4 || got.RateLimitInterval != maxSpeedInterval {
+		t.Fatalf("JavaScript audit must open pages one by one at full pace: %+v", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -35,6 +36,11 @@ func parseWebURLs(input string, limit int, allowPrivate bool) ([]string, error) 
 		normalized, err := normalizeTargetURL(line, allowPrivate)
 		if err != nil || utf8.RuneCountInString(normalized) > 2048 {
 			return nil, fmt.Errorf("рядок %d: потрібен коректний публічний HTTP(S) URL без облікових даних", i)
+		}
+		// https://site і https://site/ — одна сторінка, тож і ціль має бути одна.
+		if u, parseErr := url.Parse(normalized); parseErr == nil && u.Path == "" {
+			u.Path = "/"
+			normalized = u.String()
 		}
 		if !seen[normalized] {
 			seen[normalized] = true

@@ -6,6 +6,8 @@ import (
 	"github.com/igor-zatochniy/seo-auditor/internal/geo"
 )
 
+var labStatusLabels = map[string]string{"completed": "Виміряно", "partial": "Неповний вимір", "failed": "Помилка вимірювання", "skipped": "Не виконано"}
+
 func sanitizeDiagnosticRecord(record map[string]any) {
 	for key, value := range record {
 		switch v := value.(type) {
@@ -55,8 +57,12 @@ func diagnosticReportDetails(value any) []reportDetail {
 		items = append(items, reportDetail{"Перший байт після надсилання запиту, мс", reportValue(h["response_ms"]), "HTTP нашого клієнта"})
 	}
 	if p, ok := s["performance"].(map[string]any); ok {
-		for _, f := range []struct{ key, label string }{{"status", "Статус"}, {"lcp_ms", "LCP, мс"}, {"cls", "CLS"}, {"blocked", "Заблоковані ресурси"}, {"error", "Помилка"}, {"warnings", "Застереження"}} {
-			items = append(items, reportDetail{f.label, reportValue(p[f.key]), "Лабораторна швидкість"})
+		for _, f := range []struct{ key, label string }{{"status", "Статус"}, {"lcp_ms", "LCP, мс"}, {"cls", "CLS"}, {"lost", "Файлів сторінки не завантажено"}, {"blocked", "Заблоковано запитів, разом із лічильниками"}, {"error", "Помилка"}, {"warnings", "Застереження"}} {
+			value := reportValue(p[f.key])
+			if label := labStatusLabels[value]; f.key == "status" && label != "" {
+				value = label
+			}
+			items = append(items, reportDetail{f.label, value, "Лабораторна швидкість"})
 		}
 	}
 	if b, ok := s["blocks"].(map[string]any); ok {

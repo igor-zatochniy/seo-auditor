@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/igor-zatochniy/seo-auditor/internal/seo"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -103,6 +104,35 @@ func TestSiteDepthUsesSnapshotIdentities(t *testing.T) {
 	depths, err := siteDatabaseClickDepths(ctx, pool, cfg, identities)
 	if err != nil || len(depths) != 4 || depths[1] != 0 || depths[2] != 1 || depths[4] != 0 || depths[6] != 1 {
 		t.Fatalf("snapshot depths=%v err=%v", depths, err)
+	}
+}
+
+// Меню магазину з кількома сотнями посилань на кожній сторінці не має зривати аудит.
+func TestSiteGraphAcceptsLargestMenus(t *testing.T) {
+	ctx, pool, cfg := webIntegration(t)
+	cfg.RunID = newWebRunID()
+	if err := createSiteAuditRun(ctx, pool, &cfg, siteCrawlOptions{RootURL: "https://example.com/", MaxPages: 40, MaxDepth: 10}); err != nil {
+		t.Fatal(err)
+	}
+	for id := 2; id <= 40; id++ {
+		target := fmt.Sprintf("https://example.com/%d", id)
+		if _, err := pool.Exec(ctx, `WITH added AS (INSERT INTO audit_run_targets(run_id,target_id,request_url) VALUES($1,$2,$3))
+			INSERT INTO audit_site_nodes(run_id,target_id,url_fingerprint,safe_url,frontier_depth) VALUES($1,$2,$4,$3,1)`, cfg.RunID, id, target, fingerprintURL(cfg.TargetFingerprintKey, target)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO audit_site_edges(run_id,from_target_id,ordinal,to_fingerprint,safe_url,is_internal,nofollow,kind)
+		SELECT n.run_id,n.target_id,g,COALESCE(d.url_fingerprint,sha256(convert_to(g::TEXT,'UTF8'))),COALESCE(d.safe_url,'https://example.com/other-'||g),TRUE,FALSE,'link'
+		FROM audit_site_nodes n CROSS JOIN generate_series(1,$2::INT) g LEFT JOIN audit_site_nodes d ON d.run_id=n.run_id AND d.target_id=g
+		WHERE n.run_id=$1`, cfg.RunID, seo.MaxDiscoveredLinks); err != nil {
+		t.Fatal(err)
+	}
+	if err := finalizeSiteGraph(ctx, pool, cfg); err != nil {
+		t.Fatal(err)
+	}
+	var reached, inlinks int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FILTER(WHERE crawl_depth<=1),MIN(internal_inlinks_count) FROM audit_site_nodes WHERE run_id=$1`, cfg.RunID).Scan(&reached, &inlinks); err != nil || reached != 40 || inlinks != 39 {
+		t.Fatal(reached, inlinks, err)
 	}
 }
 
