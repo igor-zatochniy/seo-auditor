@@ -59,9 +59,12 @@ func Measure(ctx context.Context, endpoint, target, userAgent string, get FetchR
 	if r == nil {
 		r = &performance.Result{Status: "failed", ObservedMS: time.Since(start).Milliseconds()}
 	}
-	r.Requests, r.Blocked, r.Warnings = out.Requests, out.Blocked, out.Warnings
-	if err != nil {
+	r.Requests, r.Blocked, r.Lost, r.Warnings = out.Requests, out.Blocked, out.Lost, out.Warnings
+	switch {
+	case err != nil:
 		r.Status = "failed"
+	case out.Incomplete || out.Lost > 0:
+		r.Status = "partial"
 	}
 	r.Classify()
 	return r, err

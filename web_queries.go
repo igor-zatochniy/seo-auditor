@@ -20,7 +20,9 @@ const parsedPagePredicate = "r.scan_status = 'completed' AND r.status_code = 200
 const noindexPredicate = "(COALESCE(r.meta_robots, '') || ',' || COALESCE(r.x_robots_tag, '')) ~* '(^|[[:space:],:;])(noindex|none)($|[[:space:],;])'"
 
 // Fingerprints are NOT NULL; the materialized set is scoped to one run and reused across rows.
-const uncheckedInternalTargetPredicate = `e.to_fingerprint NOT IN (SELECT fingerprint FROM known_http_targets)`
+// Аудити, зроблені до появи готового лічильника, рахуються за посиланнями.
+const uncheckedInternalLinks = `COALESCE(n.unchecked_internal_links,(SELECT COUNT(DISTINCT e.to_fingerprint) FROM audit_site_edges e
+	WHERE e.run_id=$1 AND e.from_target_id=r.target_id AND e.is_internal AND e.kind='link' AND e.to_fingerprint NOT IN (SELECT fingerprint FROM known_http_targets)))`
 
 const soft404HeadingPattern = `^[[:space:][:punct:]]*(404|(404[[:space:][:punct:]]*)?(page not found|сторінку не знайдено|сторінка не знайдена|страница не найдена|página no encontrada|pagina no encontrada|nie znaleziono strony|pagină negăsită))[[:space:][:punct:]]*$`
 
@@ -32,7 +34,7 @@ var htmlReportFields = strings.Fields(`title title_char_count title_width_px tit
 
 var resultFilters = map[string]string{
 	"possible_soft_404":    soft404Predicate,
-	"unchecked_internal":   `sc.graph_ready AND EXISTS(SELECT 1 FROM audit_site_edges e WHERE e.run_id=$1 AND e.from_target_id=r.target_id AND e.is_internal AND e.kind='link' AND ` + uncheckedInternalTargetPredicate + `)`,
+	"unchecked_internal":   "sc.graph_ready AND " + uncheckedInternalLinks + ">0",
 	"jsonld_issues":        "jsonb_array_length(COALESCE(r.structured_data->'issues','[]'::JSONB)) > 0",
 	"rendering_issues":     "r.rendering->>'status' IN ('failed','partial')",
 	"main_content_js_risk": "r.rendering->'main_content_dependency'->>'status' IN ('high','warning')",
@@ -138,7 +140,7 @@ func reportSelectSQLWithConfidence(knownPartial *bool, includeRendering ...bool)
 			columns = append(columns, "CASE WHEN NOT COALESCE(("+parsedPagePredicate+"),FALSE) THEN 'not_checked' WHEN "+soft404Predicate+" THEN 'possible' ELSE 'not_detected' END AS soft_404_status")
 			continue
 		case "unchecked_internal_links":
-			columns = append(columns, `CASE WHEN sc.graph_ready THEN (SELECT COUNT(DISTINCT e.to_fingerprint) FROM audit_site_edges e WHERE e.run_id=$1 AND e.from_target_id=r.target_id AND e.is_internal AND e.kind='link' AND `+uncheckedInternalTargetPredicate+`) END AS unchecked_internal_links`)
+			columns = append(columns, "CASE WHEN sc.graph_ready THEN "+uncheckedInternalLinks+" END AS unchecked_internal_links")
 			continue
 		case "crawl_depth_provisional":
 			columns = append(columns, "gc.partial AS crawl_depth_provisional")

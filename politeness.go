@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/igor-zatochniy/seo-auditor/internal/crawler"
@@ -192,7 +193,11 @@ func (m *hostPolicyManager) acquire(ctx context.Context, target *url.URL) (*host
 	}
 
 	state := m.retainState(key)
-	if err := m.waitForSlot(waitCtx, state); err != nil {
+	// Файли відкритої сторінки не стоять у черзі за перевіркою картинок: скільки їх
+	// завантажувати одночасно, вирішує сам браузер.
+	queued, wait := time.Now(), pageFileWaitFrom(ctx)
+	urgent := wait != nil && m.unrestricted(state)
+	if err := m.waitForSlot(waitCtx, state, urgent); err != nil {
 		m.releaseState(state)
 		return nil, explain(err)
 	}
@@ -202,12 +207,17 @@ func (m *hostPolicyManager) acquire(ctx context.Context, target *url.URL) (*host
 		lease.release()
 		return nil, explain(err)
 	}
-	if err := state.limiter.Wait(waitCtx); err != nil {
-		lease.release()
-		return nil, explain(err)
+	if !urgent || !m.unrestricted(state) {
+		if err := state.limiter.Wait(waitCtx); err != nil {
+			lease.release()
+			return nil, explain(err)
+		}
 	}
 
 	lease.started = time.Now()
+	if wait != nil {
+		wait.total.Add(int64(lease.started.Sub(queued)))
+	}
 	m.mu.Lock()
 	lease.parallel = state.inUse
 	if gap := lease.started.Sub(state.lastStart); !state.lastStart.IsZero() && gap < maxHostSlowInterval {
@@ -226,10 +236,34 @@ func (m *hostPolicyManager) acquire(ctx context.Context, target *url.URL) (*host
 	return lease, nil
 }
 
-func (m *hostPolicyManager) waitForSlot(ctx context.Context, state *hostPolicyState) error {
+type pageFileKey struct{}
+
+// pageFileWait збирає, скільки файли сторінки чекали через наші обмеження темпу.
+type pageFileWait struct{ total atomic.Int64 }
+
+// withPageFiles позначає запити сторінки, відкритої в браузері. Штучна пауза між
+// ними показала б швидкий сайт повільним.
+func withPageFiles(ctx context.Context) (context.Context, *pageFileWait) {
+	wait := &pageFileWait{}
+	return context.WithValue(ctx, pageFileKey{}, wait), wait
+}
+
+func pageFileWaitFrom(ctx context.Context) *pageFileWait {
+	wait, _ := ctx.Value(pageFileKey{}).(*pageFileWait)
+	return wait
+}
+
+// unrestricted — сайт ще не просив сповільнитися, і режим обходу дозволяє поспішати.
+func (m *hostPolicyManager) unrestricted(state *hostPolicyState) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.adaptive && !state.limited && state.strikes == 0 && state.interval <= m.interval
+}
+
+func (m *hostPolicyManager) waitForSlot(ctx context.Context, state *hostPolicyState, urgent bool) error {
 	for {
 		m.mu.Lock()
-		if state.inUse < state.limit {
+		if urgent || state.inUse < state.limit {
 			state.inUse++
 			m.mu.Unlock()
 			return nil
@@ -771,4 +805,19 @@ func (b *releaseOnCloseBody) Close() error {
 	err := b.ReadCloser.Close()
 	b.once.Do(b.release)
 	return err
+}
+
+// finishedBody повідомляє, що сторінку дочитано до кінця.
+type finishedBody struct {
+	io.ReadCloser
+	finished func()
+	once     sync.Once
+}
+
+func (b *finishedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.once.Do(b.finished)
+	}
+	return n, err
 }

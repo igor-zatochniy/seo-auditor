@@ -15,6 +15,7 @@ type ProductEvidence struct {
 	WithAvailability *int `json:"with_availability,omitempty"`
 }
 type productOffer struct {
+	id           string
 	price        bool
 	refs         []string
 	complete     bool
@@ -79,11 +80,23 @@ func offerPrice(value any, depth int) productOffer {
 	return result
 }
 func (c *Collector) collectProduct(v map[string]any) {
+	offer := offerPrice(v["offers"], 0)
+	offer.id, _ = v["@id"].(string)
+	// Один товар, описаний у кількох блоках: назва в одному, ціна в іншому.
+	for i := range c.products {
+		if known := &c.products[i]; offer.id != "" && known.id == offer.id {
+			known.price = known.price || offer.price
+			known.availability = known.availability || offer.availability
+			known.complete = known.complete && offer.complete
+			known.refs = append(known.refs, offer.refs...)
+			return
+		}
+	}
 	if len(c.products) >= 64 {
 		c.Incomplete()
 		return
 	}
-	c.products = append(c.products, offerPrice(v["offers"], 0))
+	c.products = append(c.products, offer)
 }
 func (c *Collector) productResult(pageURL string) *ProductEvidence {
 	result := &ProductEvidence{Count: len(c.products), Complete: c.report.Complete && c.report.ValidBlocks == c.report.Blocks}

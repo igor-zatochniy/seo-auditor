@@ -22,6 +22,7 @@ type httpTiming struct {
 
 const (
 	slowResponseMS = 1000
+	slowLoadMS     = 5000
 	// За більшої кількості одночасних запитів чергу на сервері створює сам
 	// аудитор, тож такий вимір ще не означає, що сторінка повільна.
 	calmParallelRequests = 3
@@ -31,6 +32,16 @@ func (t *httpTiming) load(parallel int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.parallel = parallel
+}
+
+// sent — скільки запитів було одночасно, коли сторінку запитали востаннє.
+func (t *httpTiming) sent() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.parallel
 }
 
 func (t *httpTiming) value() *int64 {
@@ -47,6 +58,17 @@ func (t *httpTiming) replay(elapsed *int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.elapsed = elapsed
+}
+
+// loaded — час від надсилання запиту до цієї миті.
+func (t *httpTiming) loaded() *int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.written.IsZero() {
+		return nil
+	}
+	v := time.Since(t.written).Milliseconds()
+	return &v
 }
 
 func httpTimingFrom(ctx context.Context) *httpTiming {

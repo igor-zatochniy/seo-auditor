@@ -10,7 +10,9 @@ import (
 
 func newHTTPTransport(cfg Config, attemptTimeout time.Duration) *http.Transport {
 	return crawler.NewHTTPTransport(crawler.TransportConfig{
-		Workers:             cfg.Workers,
+		// Один worker може завантажувати кілька файлів одразу: їх просить браузер
+		// або перевірка картинок.
+		Workers:             max(cfg.Workers, cfg.MaxConcurrentPerHost),
 		AllowPrivateTargets: cfg.AllowPrivateTargets,
 	}, attemptTimeout)
 }

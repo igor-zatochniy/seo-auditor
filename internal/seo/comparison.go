@@ -38,6 +38,8 @@ type RenderComparison struct {
 	MainContentDependency *MainContentDependency `json:"main_content_dependency,omitempty"`
 	Agentic               *render.AgenticReport  `json:"agentic,omitempty"`
 	Performance           *performance.Result    `json:"performance,omitempty"`
+	// Unavailable — браузер не відповів, тож другий прохід цієї сторінки марний.
+	Unavailable bool `json:"-"`
 }
 
 type RenderSnapshot struct {
@@ -133,7 +135,7 @@ func (p *pageParser) comparisonStart(name []byte, a tagAttributes) {
 	if bytes.Equal(name, []byte("a")) && a.hasHref {
 		if u := p.comparisonURL(a.href); u != nil {
 			if len(e.links) < comparisonItemLimit {
-				e.links[u.String()] = sameNormalizedHost(u, p.targetURL)
+				e.links[u.String()] = sameSiteHost(u, p.targetURL)
 			} else {
 				e.complete = false
 			}
@@ -215,6 +217,12 @@ func AssessMainContentDependency(raw, rendered *RenderSnapshot, renderingComplet
 	}
 	if rendered.MainContentWords < mainContentHighRawWordLimit {
 		d.Evidence = "Після рендерингу недостатньо основного тексту для оцінки залежності"
+		return d
+	}
+	// Той самий текст — висновок ясний і для короткої сторінки.
+	if raw.mainContentSHA256 != "" && raw.mainContentSHA256 == rendered.mainContentSHA256 {
+		d.Status, d.Evidence = "not_detected", "Основний текст у HTML і після JavaScript однаковий"
+		d.SimilarityPercent = mainContentSimilarity(raw, rendered)
 		return d
 	}
 	if raw.MainContentWords < mainContentHighRawWordLimit && rendered.MainContentWords >= mainContentSubstantialWords {

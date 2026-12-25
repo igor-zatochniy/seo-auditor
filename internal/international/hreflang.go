@@ -155,7 +155,7 @@ func Diagnose(p *Page) {
 			if o.Reciprocal == nil {
 				add("reciprocity_not_checked", "review", "Немає повних даних для перевірки зворотного hreflang.", source.name, a)
 			} else if !*o.Reciprocal {
-				add("missing_return_link", "error", "Альтернатива не містить зворотного hreflang на цю сторінку.", source.name, a)
+				add("missing_return_link", "error", "Мовна версія не посилається назад на цю сторінку.", source.name, a)
 			}
 			if o.CanonicalSelf != nil && !*o.CanonicalSelf {
 				severity := canonicalSeverity(a.Fingerprint, o.CanonicalFingerprint, p.HTML, p.Sitemap)
@@ -163,7 +163,7 @@ func Diagnose(p *Page) {
 			}
 		}
 		if e.Complete && !self {
-			add("missing_self_reference", "error", "Набір hreflang не містить самопосилання.", source.name, Alternate{})
+			add("missing_self_reference", "error", "Сторінка не вказує себе у своєму наборі hreflang.", source.name, Alternate{})
 		}
 		if e.Complete && !fallback {
 			add("missing_x_default", "review", "Розгляньте x-default для користувачів без відповідної мовної версії; це не обов'язковий тег.", source.name, Alternate{})
@@ -172,9 +172,45 @@ func Diagnose(p *Page) {
 	if p.HTML != nil && p.HTML.CanonicalFingerprint != "" && p.HTML.CanonicalFingerprint != p.Fingerprint && (hasLinks(p.HTML) || hasLinks(p.Sitemap)) {
 		add("source_canonical_conflict", canonicalSeverity(p.Fingerprint, p.HTML.CanonicalFingerprint, p.HTML, p.Sitemap), "Canonical цієї hreflang-сторінки вказує на інший URL; перевірте узгодженість мовних версій.", "html", Alternate{})
 	}
-	if hasLinks(p.HTML) && hasLinks(p.Sitemap) && p.HTML.Complete && p.Sitemap.Complete && !slices.Equal(linkSet(p.HTML), linkSet(p.Sitemap)) {
-		add("html_sitemap_mismatch", "error", "HTML і sitemap оголошують різні набори hreflang.", "html+sitemap", Alternate{})
+	if hasLinks(p.HTML) && hasLinks(p.Sitemap) && p.HTML.Complete && p.Sitemap.Complete {
+		conflicts, onlyHTML, onlySitemap := compareSources(p.HTML, p.Sitemap)
+		if len(conflicts) > 0 {
+			add("html_sitemap_mismatch", "error", "HTML і sitemap вказують різні адреси для мов: "+strings.Join(conflicts, ", ")+".", "html+sitemap", Alternate{})
+		}
+		// Google поєднує обидва джерела: мова, якої немає в одному з них, не є помилкою.
+		var missing []string
+		if len(onlyHTML) > 0 {
+			missing = append(missing, "лише в HTML — "+strings.Join(onlyHTML, ", "))
+		}
+		if len(onlySitemap) > 0 {
+			missing = append(missing, "лише в sitemap — "+strings.Join(onlySitemap, ", "))
+		}
+		if len(missing) > 0 {
+			add("html_sitemap_languages", "review", "HTML і sitemap оголошують різні мови: "+strings.Join(missing, "; ")+".", "html+sitemap", Alternate{})
+		}
 	}
+}
+
+// compareSources повертає мови з різними адресами та мови, які є лише в одному джерелі.
+func compareSources(html, sitemap *Evidence) (conflicts, onlyHTML, onlySitemap []string) {
+	a, b := linksByLanguage(html), linksByLanguage(sitemap)
+	for language, addresses := range a {
+		other, found := b[language]
+		if !found {
+			onlyHTML = append(onlyHTML, language)
+		} else if !slices.Equal(addresses, other) {
+			conflicts = append(conflicts, language)
+		}
+	}
+	for language := range b {
+		if _, found := a[language]; !found {
+			onlySitemap = append(onlySitemap, language)
+		}
+	}
+	slices.Sort(conflicts)
+	slices.Sort(onlyHTML)
+	slices.Sort(onlySitemap)
+	return conflicts, onlyHTML, onlySitemap
 }
 
 func canonicalSeverity(from, to string, sources ...*Evidence) string {
@@ -206,15 +242,16 @@ func canonicalSeverity(from, to string, sources ...*Evidence) string {
 }
 
 func hasLinks(e *Evidence) bool { return e != nil && len(e.Links) > 0 }
-func linkSet(e *Evidence) []string {
-	m := map[string]bool{}
+func linksByLanguage(e *Evidence) map[string][]string {
+	links := map[string][]string{}
 	for _, a := range e.Links {
-		m[strings.ToLower(a.Language)+" "+a.Fingerprint] = true
+		language := strings.ToLower(strings.TrimSpace(a.Language))
+		if !slices.Contains(links[language], a.Fingerprint) {
+			links[language] = append(links[language], a.Fingerprint)
+		}
 	}
-	s := make([]string, 0, len(m))
-	for v := range m {
-		s = append(s, v)
+	for _, addresses := range links {
+		slices.Sort(addresses)
 	}
-	slices.Sort(s)
-	return s
+	return links
 }

@@ -91,6 +91,9 @@ func (c *Collector) Boundary() {
 	c.overlong = false
 }
 
+// Words повертає кількість завершених слів.
+func (c *Collector) Words() int { return c.words }
+
 func (c *Collector) Result(source, language string, complete bool) *Signature {
 	c.Boundary()
 	minHash := ""

@@ -152,7 +152,7 @@ func (p *pageParser) resolveHeadURL(raw string) *url.URL {
 	}
 	resolved.Scheme, resolved.Host = scheme, normalizedAuthority(resolved)
 	resolved.Fragment, resolved.RawFragment = "", ""
-	resolved.RawQuery = crawler.EncodeQuery(resolved.RawQuery)
+	crawler.NormalizeEscapes(resolved)
 	if resolved.Path == "" {
 		resolved.Path = "/"
 	}
@@ -180,8 +180,8 @@ func (p *pageParser) canonicalSet() *Canonicals {
 }
 
 var (
-	pageQueryKey   = regexp.MustCompile(`(?i)^(?:page|paged|pagenum|page_num|pageno|p|pg|pagen_\d+)$`)
-	pagePathMarker = regexp.MustCompile(`(?i)/(?:filter/)?(?:page|paged|pg|stranica|storinka)[/=_-]?(\d{1,5})/?$`)
+	pageQueryKey   = regexp.MustCompile(`(?i)^(?:(?:current|curr)?_?page|paged|page_?(?:num|number|no)|p|pg|pagen_\d+|pagina|seite|strona|stran|strana)$`)
+	pagePathMarker = regexp.MustCompile(`(?i)/(?:filter/)?(?:page|paged|pag|pg|pagina|seite|strona|stran|strana|stranica|stranka|storinka)[/=_-]?(\d{1,5})/?$`)
 )
 
 // SplitPagination повертає номер сторінки списку та адресу без нього. Нуль означає,
@@ -218,7 +218,7 @@ func (p *pageParser) pagination() *Pagination {
 		return nil
 	}
 	target := *p.targetURL
-	target.RawQuery = crawler.EncodeQuery(target.RawQuery)
+	crawler.NormalizeEscapes(&target)
 	target.Host = normalizedAuthority(&target)
 	page, first := SplitPagination(&target)
 	if page < 2 {

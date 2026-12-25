@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -36,12 +38,30 @@ type reference struct {
 	id, path string
 	block    int
 }
-type identity struct{ typ, name string }
+
+// entity — одна сутність: вузли з однаковим @id Google зливає, тому її властивості
+// можуть бути розкладені по різних вузлах і блоках.
+type entity struct {
+	types     []string
+	name      string
+	block     int
+	described bool
+	filled    map[string]bool
+	reported  bool
+}
+
+// missingProperty чекає кінця розбору: властивість може знайтися в іншому вузлі з тим самим @id.
+type missingProperty struct {
+	id    string
+	keys  []string
+	issue Issue
+}
 type Collector struct {
 	report    Report
 	types     map[string]bool
-	ids       map[string]identity
+	ids       map[string]*entity
 	refs      []reference
+	missing   []missingProperty
 	nodes     int
 	bytesRead int
 	finalized bool
@@ -51,7 +71,7 @@ type Collector struct {
 }
 
 func NewCollector() *Collector {
-	return &Collector{report: Report{Version: Version, Complete: true, Types: []string{}, Issues: []Issue{}}, types: map[string]bool{}, ids: map[string]identity{}, offerIDs: map[string]productOffer{}}
+	return &Collector{report: Report{Version: Version, Complete: true, Types: []string{}, Issues: []Issue{}}, types: map[string]bool{}, ids: map[string]*entity{}, offerIDs: map[string]productOffer{}}
 }
 
 func (c *Collector) Incomplete() { c.report.Complete = false }
@@ -136,7 +156,7 @@ func (c *Collector) visit(value any, path string, depth int) {
 				types = append(types, schemaType(t))
 			}
 		}
-		articleCollected := false
+		articleCollected, described := false, !isReference(v)
 		for _, t := range types {
 			if t != "" {
 				if len(c.types) < 64 {
@@ -145,10 +165,10 @@ func (c *Collector) visit(value any, path string, depth int) {
 					c.Incomplete()
 				}
 				c.checkProperties(v, t, path)
-				if t == "Product" {
+				if t == "Product" && described {
 					c.collectProduct(v)
 				}
-				if !articleCollected && (t == "Article" || t == "NewsArticle" || t == "BlogPosting") {
+				if !articleCollected && described && (t == "Article" || t == "NewsArticle" || t == "BlogPosting") {
 					c.collectArticle(v)
 					articleCollected = true
 				}
@@ -171,23 +191,15 @@ func (c *Collector) visit(value any, path string, depth int) {
 			}
 		}
 		if id, ok := v["@id"].(string); ok && len(id) <= 2048 {
-			if len(v) == 1 {
+			if isReference(v) {
 				if len(c.refs) < 128 {
 					c.refs = append(c.refs, reference{id, path, c.report.Blocks})
 				} else {
 					c.Incomplete()
 				}
-			} else if len(c.ids) < 128 {
-				name, _ := v["name"].(string)
-				if len(name) > 500 {
-					name = name[:500]
-				}
-				if previous, exists := c.ids[id]; exists && (previous.typ != "" && typ != "" && previous.typ != typ || previous.name != "" && name != "" && previous.name != name) {
-					c.add(Issue{Code: "conflicting_id", Severity: "warning", Block: c.report.Blocks, Path: path + ".@id", Message: "Один @id має суперечливі типи або назви сутності"})
-				}
-				c.ids[id] = identity{typ, name}
-			} else {
-				c.Incomplete()
+			}
+			if len(v) > 1 {
+				c.collectEntity(id, types, v, path)
 			}
 		}
 		keys := make([]string, 0, len(v))
@@ -200,9 +212,9 @@ func (c *Collector) visit(value any, path string, depth int) {
 				c.Incomplete()
 				break
 			}
-			// Шлях не містить недовіреного тексту довільних ключів.
+			// Шлях складається лише з назв словника: довільні ключі сторінки в нього не потрапляють.
 			childPath := fmt.Sprintf("%s.property[%d]", path, i)
-			if knownProperty(key) {
+			if propertyName(key) {
 				childPath = path + "." + key
 			}
 			if s, ok := v[key].(string); ok && (strings.Contains(s, "&amp;quot;") || strings.Contains(s, "&amp;lt;") || strings.Contains(s, "&amp;amp;")) {
@@ -221,39 +233,175 @@ func (c *Collector) visit(value any, path string, depth int) {
 	}
 }
 
-func knownProperty(key string) bool {
+// propertyName пропускає назви властивостей schema.org: латинські літери та, як у gtin13, номер наприкінці.
+func propertyName(key string) bool {
 	switch key {
-	case "@graph", "@type", "@id", "@context", "name", "url", "headline", "author", "publisher", "image", "datePublished", "itemListElement", "position", "item", "offers", "review", "aggregateRating", "sameAs", "brand":
+	case "@graph", "@type", "@id", "@context":
 		return true
 	}
-	return false
+	letters := strings.TrimRight(key, "0123456789")
+	if letters == "" || len(key) > 40 || len(key)-len(letters) > 2 {
+		return false
+	}
+	for _, r := range letters {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+// isReference відрізняє посилання на сутність від її опису: {"@id": "#org"} або {"@type": "Organization", "@id": "#org"}.
+func isReference(v map[string]any) bool {
+	for key := range v {
+		if key != "@id" && key != "@type" && key != "@context" {
+			return false
+		}
+	}
+	return hasValue(v["@id"])
+}
+
+func (c *Collector) collectEntity(id string, types []string, v map[string]any, path string) {
+	known := c.ids[id]
+	if known == nil {
+		if len(c.ids) >= 128 {
+			c.Incomplete()
+			return
+		}
+		known = &entity{block: c.report.Blocks, filled: map[string]bool{}}
+		c.ids[id] = known
+	}
+	name, _ := v["name"].(string)
+	if len(name) > 500 {
+		name = name[:500]
+	}
+	// Google об'єднує вузли з однаковим @id, тож це лише привід перевірити дані.
+	conflict := ""
+	if first, second, different := differentEntities(known.types, types); different {
+		conflict = fmt.Sprintf("Один @id у різних сутностей: %s (блок %d) і %s (блок %d)", first, known.block, second, c.report.Blocks)
+	} else if typ := differentNames(known, name, types); typ != "" {
+		conflict = fmt.Sprintf("Один @id має різні назви: %s, блоки %d і %d", typ, known.block, c.report.Blocks)
+	}
+	if conflict != "" && !known.reported {
+		known.reported = true
+		c.add(Issue{Code: "conflicting_id", Severity: "notice", Block: c.report.Blocks, Path: path + ".@id", Message: conflict})
+	}
+	for _, t := range types {
+		if t != "" && len(known.types) < 8 && !slices.Contains(known.types, t) {
+			known.types = append(known.types, t)
+		}
+	}
+	if known.name == "" {
+		known.name = name
+	}
+	known.described = known.described || !isReference(v)
+	for _, key := range [...]string{"name", "url", "headline", "author", "datePublished", "image", "offers", "review", "aggregateRating"} {
+		known.filled[key] = known.filled[key] || hasValue(v[key])
+	}
+}
+
+// typeFamily зводить типи schema.org до сутності, яку вони описують: FAQPage уточнює WebPage,
+// Dentist — Organization. Незнайомий тип не оцінюється.
+func typeFamily(t string) string {
+	switch t {
+	case "WebPage", "AboutPage", "CheckoutPage", "CollectionPage", "ContactPage", "FAQPage", "ItemPage", "MedicalWebPage", "ProfilePage",
+		"QAPage", "RealEstateListing", "SearchResultsPage", "ImageGallery", "MediaGallery", "VideoGallery",
+		"Article", "NewsArticle", "BlogPosting", "TechArticle", "ScholarlyArticle", "SocialMediaPosting", "DiscussionForumPosting", "Report":
+		// mainEntityOfPage статті часто має той самий @id, що й сама стаття.
+		return "page"
+	case "Organization", "Corporation", "LocalBusiness", "OnlineBusiness", "OnlineStore", "Store", "MedicalOrganization", "MedicalBusiness",
+		"MedicalClinic", "Dentist", "Hospital", "Pharmacy", "Restaurant", "Hotel", "LodgingBusiness", "ProfessionalService", "FinancialService",
+		"LegalService", "HomeAndConstructionBusiness", "GeneralContractor", "RoofingContractor", "AutomotiveBusiness", "EducationalOrganization",
+		"NewsMediaOrganization", "NGO", "GovernmentOrganization", "Brand", "Place":
+		return "organization"
+	case "Product", "ProductGroup", "ProductModel", "IndividualProduct", "Vehicle", "Car":
+		return "product"
+	case "Person", "WebSite", "BreadcrumbList", "ImageObject", "VideoObject", "Event", "Offer", "AggregateOffer":
+		return t
+	}
+	return ""
+}
+
+// differentEntities знаходить типи, які не можуть описувати одну сутність.
+func differentEntities(a, b []string) (first, second string, different bool) {
+	for _, x := range a {
+		for _, y := range b {
+			left, right := typeFamily(x), typeFamily(y)
+			if left == "" || right == "" || left == right {
+				return "", "", false
+			}
+			if !different {
+				first, second, different = x, y, true
+			}
+		}
+	}
+	return first, second, different
+}
+
+// differentNames повертає тип сутності з двома назвами. Назва сторінки може відрізнятися від назви статті на ній.
+func differentNames(known *entity, name string, types []string) string {
+	clean := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	if clean(known.name) == "" || clean(name) == "" || strings.EqualFold(clean(known.name), clean(name)) {
+		return ""
+	}
+	typ := "сутність"
+	for _, t := range append(slices.Clone(known.types), types...) {
+		if typeFamily(t) == "page" {
+			return ""
+		}
+		if t != "" && typ == "сутність" {
+			typ = t
+		}
+	}
+	return typ
+}
+
+// topLevel відрізняє головні сутності сторінки від згаданих у властивостях: видавця, виробника, місця роботи.
+func topLevel(path string) bool {
+	return strings.Count(path, ".") == strings.Count(path, ".@graph")
 }
 
 func (c *Collector) checkProperties(v map[string]any, typ, path string) {
-	missing := func(key, severity, message string) {
-		if !hasValue(v[key]) {
-			c.add(Issue{Code: "missing_" + key, Severity: severity, Block: c.report.Blocks, Path: path + "." + key, Message: message})
+	if isReference(v) {
+		return
+	}
+	report := func(issue Issue, keys ...string) {
+		for _, key := range keys {
+			if hasValue(v[key]) {
+				return
+			}
 		}
+		if id, _ := v["@id"].(string); id == "" {
+			c.add(issue)
+		} else if len(c.missing) < MaxIssues {
+			c.missing = append(c.missing, missingProperty{id, keys, issue})
+		} else {
+			c.Incomplete()
+		}
+	}
+	missing := func(key, severity, message string) {
+		report(Issue{Code: "missing_" + key, Severity: severity, Block: c.report.Blocks, Path: path + "." + key, Message: message}, key)
 	}
 	switch typ {
 	case "Product":
 		missing("name", "warning", "Для Product snippets потрібна назва товару")
-		if !hasValue(v["offers"]) && !hasValue(v["review"]) && !hasValue(v["aggregateRating"]) {
-			c.add(Issue{Code: "product_snippet_properties", Severity: "warning", Block: c.report.Blocks, Path: path, Message: "Для Product snippets потрібне offers, review або aggregateRating; це не перевірка merchant listings"})
-		}
+		report(Issue{Code: "product_snippet_properties", Severity: "warning", Block: c.report.Blocks, Path: path, Message: "Для Product snippets потрібне offers, review або aggregateRating; це не перевірка merchant listings"},
+			"offers", "review", "aggregateRating")
 	case "Article", "NewsArticle", "BlogPosting":
 		for _, key := range []string{"headline", "author", "datePublished", "image"} {
 			missing(key, "notice", "Для Article рекомендовано властивість "+key)
 		}
 	case "Organization":
 		missing("name", "notice", "Для визначення організації рекомендовано name")
-		missing("url", "notice", "Для визначення організації рекомендовано url")
+		if topLevel(path) {
+			missing("url", "notice", "Для визначення організації рекомендовано url")
+		}
 	case "BreadcrumbList":
 		if items, ok := v["itemListElement"].([]any); !ok || len(items) < 2 {
 			c.add(Issue{Code: "breadcrumb_items", Severity: "warning", Block: c.report.Blocks, Path: path + ".itemListElement", Message: "Для breadcrumb rich result потрібні щонайменше два ListItem"})
 		}
 	case "ListItem":
-		if position, ok := v["position"].(float64); !ok || position < 1 || position != float64(int64(position)) {
+		if !validPosition(v["position"]) {
 			c.add(Issue{Code: "invalid_position", Severity: "warning", Block: c.report.Blocks, Path: path + ".position", Message: "position має бути додатним цілим порядковим номером"})
 		}
 	}
@@ -265,10 +413,19 @@ func (c *Collector) Result(pageURL string) *Report {
 		return &result
 	}
 	if c.report.Complete {
+		for _, missing := range c.missing {
+			known := c.ids[missing.id]
+			if known == nil || !slices.ContainsFunc(missing.keys, func(key string) bool { return known.filled[key] }) {
+				c.add(missing.issue)
+			}
+		}
 		base, err := url.Parse(pageURL)
 		if err == nil {
 			ids := make(map[string]bool, len(c.ids))
-			for id := range c.ids {
+			for id, known := range c.ids {
+				if !known.described {
+					continue
+				}
 				if u, e := url.Parse(id); e == nil {
 					ids[base.ResolveReference(u).String()] = true
 				}
@@ -296,4 +453,15 @@ func (c *Collector) Result(pageURL string) *Report {
 	c.report = result
 	c.finalized = true
 	return &result
+}
+
+// validPosition приймає і "1": Google читає число, записане рядком, а плагіни
+// WordPress виводять позиції саме так.
+func validPosition(value any) bool {
+	position, ok := value.(float64)
+	if text, isText := value.(string); isText {
+		number, err := strconv.Atoi(strings.TrimSpace(text))
+		position, ok = float64(number), err == nil
+	}
+	return ok && position >= 1 && position == float64(int64(position))
 }

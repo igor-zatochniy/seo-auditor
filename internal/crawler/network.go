@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -195,16 +196,56 @@ func NormalizeTargetURL(rawURL string, allowPrivateTargets bool) (string, error)
 		return "", fmt.Errorf("private or local targets are disabled")
 	}
 	parsed.Fragment = ""
-	parsed.RawQuery = EncodeQuery(parsed.RawQuery)
+	NormalizeEscapes(parsed)
 
 	return parsed.String(), nil
 }
 
-// EncodeQuery кодує параметри так само, як браузер (WHATWG URL). Пакет net/http
+// NormalizeEscapes зводить рівнозначні записи адреси до одного (RFC 3986, 6.2.2): %d2 і %D2 — той самий
+// байт, а %41 — просто літера A. WordPress друкує в посиланнях малі шістнадцяткові літери, а в canonical —
+// великі: без цього одна сторінка стає двома, а її canonical «веде на іншу адресу».
+func NormalizeEscapes(u *url.URL) {
+	// Дужки, лапки й «!» браузер у шляху не кодує, а url.URL — лише інколи.
+	escaped := normalizeOctets(u.EscapedPath(), "!'()*")
+	if path, err := url.PathUnescape(escaped); err == nil {
+		u.Path, u.RawPath = path, escaped
+	}
+	u.RawQuery = normalizeOctets(encodeQuery(u.RawQuery), "")
+}
+
+const upperHex = "0123456789ABCDEF"
+
+func normalizeOctets(s, literal string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		var octet uint64
+		err := strconv.ErrSyntax
+		if s[i] == '%' && i+2 < len(s) {
+			octet, err = strconv.ParseUint(s[i+1:i+3], 16, 8)
+		}
+		if err != nil {
+			out = append(out, s[i])
+			continue
+		}
+		c := byte(octet)
+		// «%2E» лишаємо: розкодована крапка зробила б із сегмента «..» іншу адресу.
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '~' || strings.IndexByte(literal, c) >= 0 {
+			out = append(out, c)
+		} else {
+			out = append(out, '%', upperHex[c>>4], upperHex[c&15])
+		}
+		i += 2
+	}
+	return string(out)
+}
+
+// encodeQuery кодує параметри так само, як браузер (WHATWG URL). Пакет net/http
 // надсилає RawQuery без змін, тож кирилиця або пробіл у посиланні інакше дали б
-// HTTP 400 на робочій сторінці. Уже закодовані послідовності не змінюються.
-func EncodeQuery(raw string) string {
-	const hex = "0123456789ABCDEF"
+// HTTP 400 на робочій сторінці.
+func encodeQuery(raw string) string {
 	unsafe := func(c byte) bool {
 		return c <= ' ' || c >= 0x7f || c == '"' || c == '#' || c == '<' || c == '>' || c == '\''
 	}
@@ -221,7 +262,7 @@ func EncodeQuery(raw string) string {
 	copy(encoded, raw)
 	for i := first; i < len(raw); i++ {
 		if c := raw[i]; unsafe(c) {
-			encoded = append(encoded, '%', hex[c>>4], hex[c&15])
+			encoded = append(encoded, '%', upperHex[c>>4], upperHex[c&15])
 		} else {
 			encoded = append(encoded, c)
 		}

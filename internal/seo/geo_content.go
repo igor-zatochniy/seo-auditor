@@ -3,6 +3,7 @@ package seo
 import (
 	"bytes"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,14 +23,15 @@ type geoRegion struct {
 	blocks                       []geo.TextBlock
 }
 
-type geoContentState struct{ excluded, main, article, heading bool }
+// firstArticle — перша на сторінці article верхнього рівня: далі стоять анонси або коментарі.
+type geoContentState struct{ excluded, main, article, firstArticle, heading bool }
 type geoFrame struct {
 	name     string
 	previous geoContentState
 }
 
 func (g *geoCollector) regionActive(i int) bool {
-	return i == 0 || i == 1 && g.state.main || i == 2 && g.state.article
+	return i == 0 || i == 1 && g.state.main || i == 2 && g.state.firstArticle
 }
 
 // Три обмежені вибірки дозволяють вибрати main навіть після довгого меню.
@@ -59,7 +61,7 @@ func (g *geoCollector) startContent(name []byte, attrs tagAttributes) {
 	role := strings.ToLower(strings.TrimSpace(string(attrs.role)))
 	if tag == "nav" || tag == "aside" || tag == "dialog" || tag == "form" || tag == "footer" ||
 		role == "navigation" || role == "complementary" || role == "dialog" || role == "form" || role == "contentinfo" ||
-		attrs.hidden || bytes.EqualFold(bytes.TrimSpace(attrs.ariaHidden), []byte("true")) ||
+		consentDialog(attrs.id) || attrs.hidden || bytes.EqualFold(bytes.TrimSpace(attrs.ariaHidden), []byte("true")) ||
 		(!g.state.article && (tag == "header" || role == "banner")) {
 		g.state.excluded = true
 	}
@@ -68,10 +70,18 @@ func (g *geoCollector) startContent(name []byte, attrs tagAttributes) {
 			g.state.main, g.mainSeen = true, true
 		}
 		if tag == "article" {
-			g.state.article, g.articleSeen = true, true
+			if !g.state.article {
+				g.articles++
+				g.state.firstArticle = g.articles == 1
+			}
+			g.state.article = true
 		}
 		if len(tag) == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' {
 			g.state.heading = true
+			if tag == "h1" && g.state.article {
+				g.articleTitle = g.articleTitle || g.state.firstArticle
+				g.teaserTitle = g.teaserTitle || !g.state.firstArticle
+			}
 		}
 		for i := range g.regions {
 			if !g.regionActive(i) {
@@ -99,6 +109,24 @@ func (g *geoCollector) startContent(name []byte, attrs tagAttributes) {
 	if geoVoidElement(tag) {
 		g.state = previous
 	}
+}
+
+// consentDialogs — початок id, який мають вікна згоди на cookie популярних сервісів.
+var consentDialogs = [][]byte{
+	[]byte("cybotcookiebotdialog"), []byte("onetrust-"), []byte("usercentrics"), []byte("didomi-"), []byte("truste-consent"), []byte("qc-cmp2"),
+	[]byte("iubenda-cs"), []byte("cookiescript_injected"), []byte("cookiehub"), []byte("axeptio"), []byte("osano-cm"), []byte("klaro"), []byte("tarteaucitron"),
+	[]byte("cookie-law-info"), []byte("clisettingspopup"), []byte("cookie-notice"), []byte("cookie-consent"), []byte("cookieconsent"), []byte("cookie-banner"),
+	[]byte("cookiebanner"), []byte("cookie-bar"), []byte("cookie-popup"), []byte("cmplz-"), []byte("borlabscookiebox"), []byte("borlabs-cookie"),
+	[]byte("moove_gdpr"), []byte("cky-consent"), []byte("gdpr-cookie"), []byte("eu-cookie"), []byte("sliding-popup"),
+}
+
+// consentDialog впізнає вікно згоди на cookie. Його текст додає скрипт, і без цього
+// винятку сторінка здавалася б залежною від JavaScript.
+func consentDialog(id []byte) bool {
+	id = bytes.TrimSpace(id)
+	return slices.ContainsFunc(consentDialogs, func(mark []byte) bool {
+		return len(id) >= len(mark) && bytes.EqualFold(id[:len(mark)], mark)
+	})
 }
 
 func geoClosesParagraph(tag string) bool {

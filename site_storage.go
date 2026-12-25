@@ -221,6 +221,10 @@ func persistSiteDiscovery(ctx context.Context, tx pgx.Tx, cfg Config, site *site
 			continue
 		}
 		internal := origin == site.Origin
+		if kind == "link" {
+			// Редирект на іншу версію адреси перевіряє розділ зовнішніх посилань.
+			normalized, internal = site.ownAddress(normalized, origin)
+		}
 		anchor, _, _ := limitStorageString(redactText(link.Anchor), 256)
 		source := link.Source
 		if source == "" {

@@ -10,7 +10,7 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
-const SERPWidthModel = "liberation-sans-2.1.5:20px/14px:v1"
+const SERPWidthModel = "liberation-sans-2.1.5:20px/14px:v2"
 
 //go:embed fonts/LiberationSans-Regular.ttf
 var serpFontBytes []byte
@@ -46,7 +46,8 @@ func (c *serpWidthCounter) Write(text []byte) {
 }
 
 func (c *serpWidthCounter) add(r rune) {
-	if serpFontError != nil {
+	// Селектор варіанта емодзі («▶️» — це два символи) та керівні знаки місця не займають.
+	if serpFontError != nil || unicode.In(r, unicode.Variation_Selector, unicode.Cf) {
 		return
 	}
 	scale := fixed.I(c.pixels)

@@ -86,6 +86,19 @@ func TestRedactTextMasksURLsInsideErrorMessages(t *testing.T) {
 	}
 }
 
+func TestRedactTextKeepsAddressesWithoutSecrets(t *testing.T) {
+	for raw, want := range map[string]string{
+		"зі сторінки https://site.test/a («http://www.site.test»)": "зі сторінки https://site.test/a («http://www.site.test»)",
+		"анкор «https://сайт.укр/чай?a=1», далі":                   "анкор «https://сайт.укр/чай?a=1», далі",
+		"«https://site.test/?token=secret-value&a=1»":              "«https://site.test/?token=%5BREDACTED%5D&a=1»",
+		"https://user:pass@site.test/ та https://site.test/#id=x":  "https://site.test/ та https://site.test/",
+	} {
+		if got := redactText(raw); got != want {
+			t.Errorf("redactText(%q) = %q, очікується %q", raw, got, want)
+		}
+	}
+}
+
 func TestSanitizeSEODataForStorageRedactsURLFieldsAndTruncatesError(t *testing.T) {
 	data := SEOData{
 		URL:          "https://example.com/page?token=secret&view=full",

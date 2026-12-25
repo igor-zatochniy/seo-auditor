@@ -41,6 +41,21 @@ func sameSiteOrigin(from, to *url.URL) bool {
 	return ok && fromHost == toHost && fromPort == toPort
 }
 
+// ownAddress повертає основну адресу для посилання на іншу версію того самого
+// сайту: http замість https, з www або без нього. Сторінка від цього не стає чужою.
+func (s *siteCrawl) ownAddress(address, origin string) (string, bool) {
+	if origin == s.Origin {
+		return address, true
+	}
+	link, linkErr := url.Parse(address)
+	main, mainErr := url.Parse(s.Origin)
+	if linkErr != nil || mainErr != nil || !sameSiteOrigin(link, main) {
+		return address, false
+	}
+	link.Scheme, link.Host = main.Scheme, main.Host
+	return link.String(), true
+}
+
 // resolveSiteRoot проходить редиректи стартового URL до початку обходу. Кожен
 // крок використовує звичайні SSRF, robots.txt та per-host обмеження.
 func resolveSiteRoot(ctx context.Context, cfg Config, root string, client, robotsClient *http.Client, cache *robotsPolicyCache, prefetch *pagePrefetch) (string, error) {

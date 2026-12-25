@@ -157,7 +157,7 @@ func TestSiteAuditReportsNewChecks(t *testing.T) {
 	issues := issueRows(t, app, cfg.RunID)
 	for _, want := range []struct{ key, path, evidence string }{
 		{"broken_links", "site.test/gone", "більшість сайту"},
-		{"http_4xx", "site.test/deleted", "Є в sitemap"},
+		{"sitemap_errors", "site.test/deleted", "HTTP 404"},
 		{"orphan", "site.test/lonely", ""},
 		{"redirect_links", "site.test/old", "/p/1"},
 		{"broken_resources", "site.test/lost.png", "Картинка"},
@@ -166,11 +166,11 @@ func TestSiteAuditReportsNewChecks(t *testing.T) {
 		{"broken_external", "partner.test/dead", "Битий партнер"},
 		{"broken_external", "no-such-host.invalid/", "такого домену не існує"},
 		{"canonical_conflict", "site.test/c", "У заголовку: http://site.test"},
-		{"hreflang", "site.test/c", "зворотного"},
+		{"hreflang", "site.test/c", "не посилається назад"},
 		{"title_short", "site.test/c", "Дім"},
 		{"thin_content", "site.test/c", "Власних слів: 1 "},
 		{"near_duplicates", "site.test/twin-a", "/twin-b"},
-		{"images_empty_alt", "site.test/", "1 із 2"},
+		{"images_empty_alt", "site.test/", "/logo.png"},
 		{"security_headers", "site.test/", "Content-Security-Policy"},
 	} {
 		rows := issues[want.key][want.path]
@@ -178,7 +178,7 @@ func TestSiteAuditReportsNewChecks(t *testing.T) {
 			t.Errorf("%s %s: очікується «%s», отримано %q", want.key, want.path, want.evidence, rows)
 		}
 	}
-	for key, count := range map[string]int{"broken_links": 1, "http_4xx": 1, "orphan": 1, "redirect_links": 1, "broken_resources": 3, "broken_external": 2, "thin_content": 1, "near_duplicates": 1, "hreflang": 1, "not_checked": 0} {
+	for key, count := range map[string]int{"broken_links": 1, "http_4xx": 0, "orphan": 1, "redirect_links": 1, "broken_resources": 3, "broken_external": 2, "thin_content": 1, "near_duplicates": 1, "hreflang": 1, "not_checked": 0} {
 		if len(issues[key]) != count {
 			t.Errorf("%s: рядків %d, очікується %d: %v", key, len(issues[key]), count, issues[key])
 		}
@@ -386,6 +386,14 @@ func TestSlowPagesAreMeasuredAgainWithoutLoad(t *testing.T) {
 	if len(issues) != 1 || len(issues["site.test/always"]) != 1 || !strings.Contains(issues["site.test/always"][0], "без навантаження") {
 		t.Fatalf("повільною є лише сторінка, повільна без навантаження: %v", issues)
 	}
+	// Перший байт швидкий, але сторінка дочитується довго.
+	if _, err := pool.Exec(ctx, `UPDATE audit_results SET geo_signals=jsonb_set(geo_signals,'{http}','{"response_ms":200,"load_ms":7000,"slow":true}') WHERE run_id=$1 AND safe_url LIKE '%/fast'`, cfg.RunID); err != nil {
+		t.Fatal(err)
+	}
+	issues = issueRows(t, siteApp(t, ctx, pool, cfg), cfg.RunID)["slow_response"]
+	if rows := strings.Join(issues["site.test/fast"], ""); !strings.Contains(rows, "Перший байт: 200 мс") || !strings.Contains(rows, "Уся сторінка: 7000 мс") {
+		t.Fatalf("довге завантаження без пояснення: %q", rows)
+	}
 }
 
 func TestFileMigrationConvertsOldFailures(t *testing.T) {
@@ -465,5 +473,22 @@ func TestFileMigrationConvertsOldFailures(t *testing.T) {
 	}
 	if got := state(only); got != "completed_with_errors 2/1 failed unsupported_content_type failed" {
 		t.Fatalf("відкат: %q", got)
+	}
+}
+
+func TestAuditRefreshesPlannerStatistics(t *testing.T) {
+	started := time.Now()
+	site := auditTestSite(t, siteCrawlOptions{CheckResources: true}, func(func() string) map[string]http.HandlerFunc {
+		return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+			htmlPage(w, "<title>Сторінка</title>", `<a href="/a">a</a><a href="/b">b</a><img src="/x.png" alt="x">`)
+		}}
+	})
+	var stale int
+	if err := site.app.pool.QueryRow(t.Context(), `SELECT COUNT(*) FROM unnest(string_to_array($1,',')) name
+		LEFT JOIN pg_stat_user_tables s ON s.relid=to_regclass(name) WHERE s.last_analyze IS NULL OR s.last_analyze<$2`, auditCrawlTables+",audit_resources", started).Scan(&stale); err != nil {
+		t.Fatal(err)
+	}
+	if stale != 0 {
+		t.Fatalf("таблиць без свіжої статистики: %d", stale)
 	}
 }

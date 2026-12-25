@@ -7,7 +7,8 @@ import (
 	"github.com/igor-zatochniy/seo-auditor/internal/crawler"
 )
 
-const MaxDiscoveredLinks = 256
+// На сторінках із великим меню буває й по 400–800 посилань.
+const MaxDiscoveredLinks = 1000
 const MaxDiscoveredURLBytes = 2048
 
 // Request URLs are transient, excluded from JSON, and must be redacted at storage boundaries.
@@ -52,7 +53,7 @@ func (p *pageParser) startLink(a tagAttributes) {
 	}
 	resolved.Host = authority
 	resolved.Fragment, resolved.RawFragment = "", ""
-	resolved.RawQuery = crawler.EncodeQuery(resolved.RawQuery)
+	crawler.NormalizeEscapes(resolved)
 	if resolved.Path == "" {
 		resolved.Path = "/"
 	}

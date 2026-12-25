@@ -18,9 +18,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const maxSitemapFiles = 16
-const maxSitemapBytes = 2 << 20
-const maxSitemapCandidateBytes = 8 << 20
+const (
+	// Плагіни SEO створюють окремий файл для кожного типу сторінок, тому навіть
+	// невеликий сайт має десятки sitemap. Протокол дозволяє 50 МБ на файл.
+	maxSitemapFiles          = 500
+	maxSitemapBytes          = 50 << 20
+	maxSitemapCandidateBytes = 8 << 20
+	// Коли адрес уже вистачає на весь ліміт сторінок, решту файлів не читаємо.
+	enoughSitemapFiles = 16
+	sitemapBudget      = 5 * time.Minute
+)
 
 func robotsSitemapLocations(body string) []string {
 	var locations []string
@@ -66,7 +73,7 @@ func parseSitemap(ctx context.Context, reader io.Reader, limit int, annotations 
 	root := ""
 	var pageURL string
 	var evidence *international.Evidence
-	for tokens := 0; tokens < 100000; tokens++ {
+	for {
 		if err = ctx.Err(); err != nil {
 			return
 		}
@@ -175,12 +182,11 @@ func parseSitemap(ctx context.Context, reader io.Reader, limit int, annotations 
 			stack = stack[:len(stack)-1]
 		}
 	}
-	err = fmt.Errorf("sitemap token budget exceeded")
-	return
 }
 
 func fetchSitemap(ctx context.Context, client, robotsClient *http.Client, cache *robotsPolicyCache, cfg Config, site *siteCrawl, raw string, limit int, annotations ...map[string]*international.Evidence) ([]string, bool, bool, error) {
-	ctx, cancel := withRequestBudget(ctx, cfg.HTTPTotalTimeout)
+	// Сайт збирає sitemap на льоту, і великий файл віддає довше за звичайну сторінку.
+	ctx, cancel := withRequestBudget(withPageReload(ctx, pageReload{timeout: cfg.HTTPTotalTimeout}), cfg.HTTPTotalTimeout)
 	defer cancel()
 	for redirects := 0; redirects <= MaxRobotsRedirects; redirects++ {
 		normalized, origin, err := normalizeSiteURL(raw, cfg.AllowPrivateTargets)
@@ -255,7 +261,7 @@ func initializeSiteSitemaps(ctx context.Context, pool *pgxpool.Pool, cfg Config,
 		}
 	}
 	parentCtx := ctx
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, sitemapBudget)
 	defer cancel()
 	locations, robotsErr := cache.sitemapLocations(ctx, robotsClient, site.Origin, cfg.RobotsTotalTimeout)
 	queue := append([]string{}, locations...)
@@ -271,7 +277,7 @@ func initializeSiteSitemaps(ctx context.Context, pool *pgxpool.Pool, cfg Config,
 		queue = nil
 	}
 	limited := false
-	for len(queue) > 0 && len(seen) < maxSitemapFiles {
+	for len(queue) > 0 && len(seen) < maxSitemapFiles && (len(seen) < enoughSitemapFiles || len(seeds) < site.MaxPages) {
 		raw := queue[0]
 		queue = queue[1:]
 		normalized, origin, err := normalizeSiteURL(raw, cfg.AllowPrivateTargets)

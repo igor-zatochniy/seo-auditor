@@ -155,6 +155,7 @@ func run() (exitCode int) {
 	}
 	poolConfig.MaxConnIdleTime = 15 * time.Minute
 	poolConfig.MaxConnLifetime = 1 * time.Hour
+	poolConfig.AfterConnect = disableJIT
 
 	dbInitCtx, dbCancel := context.WithTimeout(signalCtx, cfg.DBConnectTimeout)
 	dbPool, err := pgxpool.NewWithConfig(dbInitCtx, poolConfig)
@@ -359,7 +360,8 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	jobs := make(chan AuditTarget, queueCapacity)
 	results := make(chan Result, queueCapacity)
 
-	pageCustomTransport := newHTTPTransport(cfg, cfg.HTTPAttemptTimeout)
+	// Час однієї спроби обмежує retryRoundTripper: повільній сторінці він дає більше.
+	pageCustomTransport := newHTTPTransport(cfg, cfg.HTTPTotalTimeout)
 	robotsCustomTransport := newHTTPTransport(cfg, cfg.RobotsAttemptTimeout)
 	hostPolicies := newHostPolicyManager(
 		cfg.RateLimitInterval,
@@ -427,6 +429,9 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 	reachability := newHostReachability(signalCtx, pageCustomTransport)
 	reachability.onRecovered = hostPolicies.forgetOutage
 	operationCtx = withHostReachability(operationCtx, reachability)
+	if cfg.RenderJavaScript {
+		operationCtx = withRenderFiles(operationCtx, newBrowserClient(cfg, *pageRetryingTransport))
+	}
 	processingDone := make(chan struct{})
 	shutdownGuardDone := guardGracefulShutdown(
 		workCtx,
@@ -616,8 +621,9 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 		)
 		return exitFatal
 	}
+	refreshAuditStatistics(workCtx, dbPool, cfg, auditCrawlTables)
 	if site != nil {
-		graphCtx, cancelGraph := context.WithTimeout(workCtx, cfg.FinalizationTimeout)
+		graphCtx, cancelGraph := context.WithTimeout(workCtx, siteGraphBudget(cfg, runCompletion.TotalURLs))
 		err := finalizeSiteGraph(graphCtx, dbPool, cfg)
 		cancelGraph()
 		if err != nil {
@@ -644,6 +650,7 @@ func executeCapturedAuditRun(signalCtx context.Context, dbPool *pgxpool.Pool, cf
 		if err := resourceChecks.finish(workCtx, site.ResourcesLimited); err != nil && workCtx.Err() == nil {
 			logger.Warn("Не вдалося перевірити картинки, файли та зовнішні посилання", "error", sanitizeError(err))
 		}
+		refreshAuditStatistics(workCtx, dbPool, cfg, "audit_resources")
 	}
 	if targetSnapshot.Failed > 0 || streamSummary.Skipped > 0 || summary.Failed > 0 {
 		runCompletion.Status = auditRunStatusCompletedWithErrors

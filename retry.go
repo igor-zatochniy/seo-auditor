@@ -30,6 +30,20 @@ type retryPolicy struct {
 	maxDelay       time.Duration
 }
 
+type pageReloadKey struct{}
+
+// pageReload описує повторний запит сторінки, яку сайт не віддав до кінця.
+type pageReload struct {
+	// timeout більший за звичайний: сторінка може бути повільною сама по собі.
+	timeout time.Duration
+	// parallel — скільки запитів було одночасно, коли сторінка завмерла.
+	parallel int
+}
+
+func withPageReload(ctx context.Context, reload pageReload) context.Context {
+	return context.WithValue(ctx, pageReloadKey{}, reload)
+}
+
 type retryRoundTripper struct {
 	base     http.RoundTripper
 	policy   retryPolicy
@@ -60,7 +74,8 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 			}
 		}
 
-		attemptCtx, attemptCancel := attemptContext(req.Context(), t.policy.attemptTimeout)
+		reload, _ := req.Context().Value(pageReloadKey{}).(pageReload)
+		attemptCtx, attemptCancel := attemptContext(req.Context(), max(t.policy.attemptTimeout, reload.timeout))
 		attemptRequest, err := cloneRequestForRetry(req, attempt, attemptCtx)
 		if err != nil {
 			attemptCancel()
@@ -107,6 +122,14 @@ func (t *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 			if resp != nil && resp.Body != nil {
 				responseBody := resp.Body
 				if lease != nil {
+					if reload.parallel > 0 {
+						responseBody = &finishedBody{ReadCloser: responseBody, finished: func() {
+							// Сторінка швидка, а завмерла через кількість одночасних запитів.
+							if time.Since(attemptStarted) < t.policy.attemptTimeout {
+								t.policies.observeTransient(lease, reload.parallel)
+							}
+						}}
+					}
 					responseBody = &releaseOnCloseBody{ReadCloser: responseBody, release: lease.release}
 				}
 				resp.Body = &cancelOnCloseBody{
@@ -197,9 +220,8 @@ func attemptContext(parent context.Context, timeout time.Duration) (context.Cont
 }
 
 func isRetryableAttemptTimeout(err error, totalCtx context.Context) bool {
-	// ResponseHeaderTimeout транспорту дорівнює attempt timeout і може спрацювати
-	// першим, коли attempt context ще не завершився. Для повтору важливо лише,
-	// що загальний бюджет запиту не вичерпано.
+	// Спрацювати може і час спроби, і ResponseHeaderTimeout транспорту. Для повтору
+	// важливо лише, що загальний бюджет запиту не вичерпано.
 	return errors.Is(err, context.DeadlineExceeded) && totalCtx.Err() == nil
 }
 

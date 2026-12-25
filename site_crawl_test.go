@@ -75,7 +75,7 @@ func TestSiteGraphClickDepthsWithCyclesAndRedirects(t *testing.T) {
 }
 
 func TestRobotsSitemapsBoundedAndLineEndings(t *testing.T) {
-	locations := robotsSitemapLocations("\ufeffSitemap: https://example.com/1.xml\rSITEMAP: https://example.com/2.xml\nUser-agent: *\n" + strings.Repeat("Sitemap: https://example.com/3.xml\n", 30))
+	locations := robotsSitemapLocations("\ufeffSitemap: https://example.com/1.xml\rSITEMAP: https://example.com/2.xml\nUser-agent: *\n" + strings.Repeat("Sitemap: https://example.com/3.xml\n", maxSitemapFiles))
 	if len(locations) != maxSitemapFiles || locations[0] != "https://example.com/1.xml" || locations[1] != "https://example.com/2.xml" {
 		t.Fatalf("locations=%v", locations)
 	}

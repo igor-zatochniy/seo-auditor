@@ -146,16 +146,13 @@ func aiSearchBlockedSummary(ctx context.Context, q reportQuerier, id string) (st
 			open = append(open, bot.token)
 		}
 	}
+	var restricted []string
+	if err = q.QueryRow(ctx, `SELECT COALESCE(array_agg(DISTINCT p->>'token'),'{}') FROM audit_results r CROSS JOIN LATERAL `+aiPoliciesSQL+` p
+		WHERE r.run_id=$1 AND `+fmt.Sprintf(issueIndexableScope, "r")+` AND p->>'status'='blocked'`, id).Scan(&restricted); err != nil {
+		return "", err
+	}
 	for _, spec := range geo.SupportedAIPolicySpecs {
-		if spec.Purpose == "search" {
-			continue
-		}
-		var found bool
-		if err = q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM audit_results r CROSS JOIN LATERAL `+aiPoliciesSQL+` p
-			WHERE r.run_id=$1 AND `+fmt.Sprintf(issueIndexableScope, "r")+` AND p->>'status'='blocked' AND p->>'token'=$2)`, id, spec.Token).Scan(&found); err != nil {
-			return "", err
-		}
-		if found {
+		if spec.Purpose != "search" && slices.Contains(restricted, spec.Token) {
 			training = append(training, spec.Token)
 		}
 	}

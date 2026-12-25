@@ -100,6 +100,24 @@ func TestMainContentDependencyDetectsJSOnlyContentAndHydration(t *testing.T) {
 	if diagnostic.Status != "not_detected" || diagnostic.SimilarityPercent == nil || *diagnostic.SimilarityPercent != 100 {
 		t.Fatalf("hydration with unchanged main content was flagged: %+v", diagnostic)
 	}
+
+	// Вікно згоди на cookie буває довшим за саму сторінку, але її вмістом не є.
+	text := "<h1>Siatka druciana</h1><p>" + strings.Repeat("steel mesh for filters ", 60) + "</p>"
+	page := Snapshot(comparisonPage(t, `<html><body>`+text+`</body></html>`))
+	consent := Snapshot(comparisonPage(t, `<html><body><div id="CybotCookiebotDialog"><div>`+strings.Repeat("cookie storage duration provider ", 200)+`</div></div>`+text+`</body></html>`))
+	if diagnostic = AssessMainContentDependency(page, consent, true); diagnostic.Status != "not_detected" || diagnostic.RawWords != diagnostic.RenderedWords {
+		t.Fatalf("a cookie dialog was counted as content: %+v", diagnostic)
+	}
+
+	// Коротка сторінка послуги: той самий текст не може залежати від JavaScript.
+	short := Snapshot(comparisonPage(t, `<html><body><main>`+strings.Repeat("service text ", 30)+`</main></body></html>`))
+	if diagnostic = AssessMainContentDependency(short, short, true); diagnostic.Status != "not_detected" {
+		t.Fatalf("identical short content was left unknown: %+v", diagnostic)
+	}
+	empty := Snapshot(comparisonPage(t, `<html><body><main>`+strings.Repeat("shell ", 10)+`</main></body></html>`))
+	if diagnostic = AssessMainContentDependency(empty, empty, true); diagnostic.Status != "unknown" {
+		t.Fatalf("an application shell was reported as complete content: %+v", diagnostic)
+	}
 }
 
 func TestMainContentDependencyDetectsReplacementAtSimilarWordCount(t *testing.T) {

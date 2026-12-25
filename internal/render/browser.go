@@ -3,7 +3,6 @@ package render
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,16 +29,26 @@ import (
 	"github.com/igor-zatochniy/seo-auditor/internal/performance"
 )
 
-const MaxRequests = 128
+const MaxRequests = 256
 const MaxResourceBytes = 2 << 20
 const MaxTransferBytes = 16 << 20
+
+// ErrUnavailable — Chromium не відповідає взагалі, а не лише на одній сторінці.
+var ErrUnavailable = errors.New("браузер Chromium недоступний")
 
 type Resource struct {
 	Status int
 	Header http.Header
 	Body   []byte
 }
-type FetchResource func(context.Context, string) (Resource, error)
+
+// Request — те, що просить завантажити відкрита сторінка: GET або CORS-перевірка перед ним.
+type Request struct {
+	Method string
+	URL    string
+	Header http.Header
+}
+type FetchResource func(context.Context, Request) (Resource, error)
 type Output struct {
 	Resources          []ResourceIssue
 	ResourcesTruncated bool
@@ -51,6 +61,10 @@ type Output struct {
 	Warnings           []string
 	Metrics            *performance.Result
 	FinalURL           string
+	// Incomplete — браузер не отримав того, що могло змінити вміст сторінки.
+	Incomplete bool
+	// Lost — файли, без яких LCP і CLS могли вийти не такими, як у відвідувача.
+	Lost int
 }
 
 // HTML передається з тієї самої HTTP-відповіді, яку вже перевірив основний crawler.
@@ -59,122 +73,56 @@ func Page(ctx context.Context, endpoint, target, userAgent string, response Reso
 }
 
 func pageRun(ctx context.Context, endpoint, target, userAgent string, response Resource, maxDOMBytes int64, get FetchResource, measure bool) (out Output, err error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	wsURL, err := debuggerURL(ctx, endpoint)
+	session, err := openSession(ctx, endpoint)
 	if err != nil {
 		return out, err
 	}
-	var transportLimited atomic.Bool
 	defer func() {
-		if transportLimited.Load() {
+		session.close()
+		if session.limited.Load() {
 			err = errCDPBudget
 		}
 	}()
-	allocator, closeAllocator := chromedp.NewRemoteAllocator(ctx, wsURL)
-	defer closeAllocator()
-	root, closeRoot := chromedp.NewContext(allocator, chromedp.WithErrorf(func(string, ...any) {}),
-		chromedp.WithBrowserOption(chromedp.WithTransportDialer(func(dialCtx context.Context, endpoint string) (chromedp.Transport, error) {
-			return dialBoundedCDP(dialCtx, ctx, endpoint, func() { transportLimited.Store(true) })
-		})))
-	defer closeRoot()
-	if err = chromedp.Run(root); err != nil {
-		return out, fmt.Errorf("підключення до Chromium: %w", err)
-	}
-	tab, closeTab := chromedp.NewContext(root, chromedp.WithNewBrowserContext())
-	defer closeTab()
-	if err = chromedp.Run(tab); err != nil {
-		return out, err
-	}
-	requests := make(chan *fetch.EventRequestPaused, 32)
+	tab := session.tab
+	work, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+	// Сторінка з меню, слайдером і аналітикою просить десятки файлів одразу.
+	requests := make(chan *fetch.EventRequestPaused, maxQueuedRequests)
+	loaded := make(chan struct{})
+	var loadOnce sync.Once
 	var overflow atomic.Bool
-	var active atomic.Bool
-	var scriptErrors atomic.Int64
-	var networkErrors atomic.Int64
-	var lastActivity atomic.Int64
+	var scriptErrors, networkErrors, lastActivity atomic.Int64
 	lastActivity.Store(time.Now().UnixNano())
 	chromedp.ListenTarget(tab, func(event any) {
-		if _, ok := event.(*network.EventLoadingFailed); ok {
+		switch event := event.(type) {
+		case *page.EventLoadEventFired:
+			loadOnce.Do(func() { close(loaded) })
+		case *network.EventLoadingFailed:
 			networkErrors.Add(1)
-		}
-		if _, ok := event.(*runtime.EventExceptionThrown); ok {
+		case *runtime.EventExceptionThrown:
 			scriptErrors.Add(1)
-		}
-		if request, ok := event.(*fetch.EventRequestPaused); ok {
+		case *fetch.EventRequestPaused:
 			lastActivity.Store(time.Now().UnixNano())
 			select {
-			case requests <- request:
+			case requests <- event:
 			default:
 				overflow.Store(true)
-				cancel()
+				stopWork()
 			}
 		}
 	})
-	finished := make(chan Output, 1)
+	broker := &resourceBroker{session: session, target: target, response: response, measure: measure, get: get, lastActivity: &lastActivity}
+	finished := make(chan struct{})
 	go func() {
-		result := Output{}
-		defer func() { finished <- result }()
-		mainSent := false
-		for {
-			select {
-			case <-tab.Done():
-				return
-			case request := <-requests:
-				active.Store(true)
-				result.Requests++
-				var resource Resource
-				var requestErr error
-				isMain := !mainSent && request.ResourceType == network.ResourceTypeDocument && sameBrowserURL(request.Request.URL, target)
-				if isMain {
-					mainSent = true
-					if measure {
-						resource, requestErr = get(tab, request.Request.URL)
-					} else {
-						resource = response
-					}
-				} else if result.Requests > MaxRequests {
-					requestErr = &ResourceFailure{Code: "request_limit"}
-				} else if request.Request.Method != http.MethodGet || !allowedResourceType(request.ResourceType) {
-					requestErr = &ResourceFailure{Code: "unsupported_request"}
-				} else if result.Bytes >= MaxTransferBytes {
-					requestErr = &ResourceFailure{Code: "transfer_limit"}
-				} else {
-					resource, requestErr = get(tab, request.Request.URL)
-				}
-				if requestErr != nil || result.Bytes+int64(len(resource.Body)) > MaxTransferBytes {
-					if requestErr == nil {
-						requestErr = &ResourceFailure{Code: "transfer_limit"}
-					}
-					resourceIssue(&result, request.Request.URL, string(request.ResourceType), requestErr)
-					result.Blocked++
-					_ = chromedp.Run(tab, fetch.FailRequest(request.RequestID, network.ErrorReasonBlockedByClient))
-				} else {
-					result.Bytes += int64(len(resource.Body))
-					headers := make([]*fetch.HeaderEntry, 0)
-					for _, key := range []string{"Content-Type", "Content-Security-Policy", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "X-Content-Type-Options", "Location"} {
-						for _, v := range resource.Header.Values(key) {
-							headers = append(headers, &fetch.HeaderEntry{Name: key, Value: v})
-						}
-					}
-					fulfill := fetch.FulfillRequest(request.RequestID, int64(resource.Status)).WithResponseHeaders(headers).WithBody(base64.StdEncoding.EncodeToString(resource.Body))
-					if err := chromedp.Run(tab, fulfill); err != nil && tab.Err() == nil {
-						resourceIssue(&result, request.Request.URL, string(request.ResourceType), &ResourceFailure{Code: "fulfill_failed"})
-						result.Blocked++
-					}
-				}
-				lastActivity.Store(time.Now().UnixNano())
-				active.Store(false)
-			}
-		}
+		defer close(finished)
+		broker.serve(work, requests)
 	}()
 	defer func() {
-		closeTab()
-		result := <-finished
-		out.Requests = result.Requests
-		out.Blocked = result.Blocked
-		out.Bytes = result.Bytes
-		out.Resources, out.ResourcesTruncated = result.Resources, result.ResourcesTruncated
-		if n := networkErrors.Load(); n > 0 {
+		stopWork()
+		<-finished
+		broker.fill(&out)
+		// Запити, які зупинив сам аудит, уже є в переліку заблокованих.
+		if n := networkErrors.Load() - int64(out.Blocked); n > 0 {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("Ресурсів із помилкою завантаження: %d.", n))
 		}
 		if n := scriptErrors.Load(); n > 0 {
@@ -184,7 +132,7 @@ func pageRun(ctx context.Context, endpoint, target, userAgent string, response R
 			err = errors.New("перевищено чергу ресурсів Chromium")
 		}
 	}()
-	err = chromedp.Run(tab,
+	err = session.run(work, tab,
 		network.Enable(), network.SetCacheDisabled(true), network.SetBypassServiceWorker(true),
 		emulation.SetUserAgentOverride(userAgent), emulation.SetDeviceMetricsOverride(1280, 900, 1, false),
 		fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}),
@@ -199,30 +147,50 @@ func pageRun(ctx context.Context, endpoint, target, userAgent string, response R
 			out.Browser = product
 			return e
 		}),
-		chromedp.Navigate(target),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			_, _, failure, _, e := page.Navigate(target).Do(ctx)
+			if e == nil && failure != "" {
+				e = errors.New("Chromium не відкрив сторінку: " + failure)
+			}
+			return e
+		}),
 	)
 	if err != nil {
 		return out, err
 	}
+	// Одна повільна картинка чи віджет не має коштувати всієї сторінки: незадовго
+	// до кінця бюджету знімаємо те, що вже є.
+	select {
+	case <-loaded:
+	case <-loadBudget(ctx):
+		out.Incomplete = true
+		out.Warnings = append(out.Warnings, "Сторінка не завантажилася повністю за відведений час; результат знято на цей момент.")
+	case <-tab.Done():
+		return out, errConnectionLost
+	case <-work.Done():
+		return out, contextError(ctx, work)
+	}
 	// Обмежене вікно після load: мінімум 2 с, quiet 500 ms, максимум 5 с.
 	start := time.Now()
-	for time.Since(start) < 5*time.Second {
-		if !measure && time.Since(start) >= 2*time.Second && !active.Load() && len(requests) == 0 && time.Since(time.Unix(0, lastActivity.Load())) >= 500*time.Millisecond {
-			break
-		}
+	busy := func() bool {
+		return broker.active.Load() > 0 || len(requests) > 0 || time.Since(time.Unix(0, lastActivity.Load())) < 500*time.Millisecond
+	}
+	for !out.Incomplete && time.Since(start) < 5*time.Second && (measure || time.Since(start) < 2*time.Second || busy()) {
 		select {
-		case <-ctx.Done():
-			return out, ctx.Err()
+		case <-tab.Done():
+			return out, errConnectionLost
+		case <-work.Done():
+			return out, contextError(ctx, work)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if time.Since(start) >= 5*time.Second && (active.Load() || len(requests) > 0 || time.Since(time.Unix(0, lastActivity.Load())) < 500*time.Millisecond) {
+	if time.Since(start) >= 5*time.Second && busy() {
 		out.Warnings = append(out.Warnings, "Сторінка продовжувала мережеву активність наприкінці вікна спостереження.")
 	}
 	if measure {
-		err = chromedp.Run(tab, chromedp.ActionFunc(func(ctx context.Context) error { return readPerformance(ctx, &out) }))
-		if err == nil && !sameBrowserURL(out.FinalURL, target) {
-			err = errors.New("адреса документа змінилася під час вимірювання")
+		err = session.run(work, tab, chromedp.ActionFunc(func(ctx context.Context) error { return readPerformance(ctx, &out) }))
+		if err == nil && !sameBrowserOrigin(out.FinalURL, target) {
+			err = errAnotherDocument
 		}
 		return out, err
 	}
@@ -248,7 +216,7 @@ func pageRun(ctx context.Context, endpoint, target, userAgent string, response R
  const webmcpForms=document.querySelectorAll('form[toolname][tooldescription]').length;
  return {html,shadow,url:location.href,webmcp_forms:webmcpForms};
 })()`, maxDOMBytes, maxDOMBytes)
-	err = chromedp.Run(tab, chromedp.ActionFunc(func(ctx context.Context) error {
+	err = session.run(work, tab, chromedp.ActionFunc(func(ctx context.Context) error {
 		frame, err := page.GetFrameTree().Do(ctx)
 		if err != nil {
 			return err
@@ -268,14 +236,17 @@ func pageRun(ctx context.Context, endpoint, target, userAgent string, response R
 	if snapshot.Oversized {
 		return out, errors.New("DOM перевищив ліміт розміру або 100000 вузлів")
 	}
+	if !sameBrowserOrigin(snapshot.URL, target) {
+		return out, errAnotherDocument
+	}
 	if !sameBrowserURL(snapshot.URL, target) {
-		return out, errors.New("JavaScript змінив адресу документа; порівняння URL не виконано")
+		out.Warnings = append(out.Warnings, "JavaScript змінив адресу сторінки без перезавантаження.")
 	}
 	if snapshot.Shadow {
 		out.Warnings = append(out.Warnings, "Shadow DOM не входить до серіалізованого light DOM.")
 	}
-	err = chromedp.Run(tab, chromedp.ActionFunc(func(ctx context.Context) error {
-		report, inspectErr := inspectAgenticReadiness(ctx, wsURL, snapshot.WebMCPForms)
+	err = session.run(work, tab, chromedp.ActionFunc(func(ctx context.Context) error {
+		report, inspectErr := inspectAgenticReadiness(ctx, session.address, snapshot.WebMCPForms)
 		out.Agentic = report
 		return inspectErr
 	}))
@@ -286,7 +257,7 @@ func pageRun(ctx context.Context, endpoint, target, userAgent string, response R
 		}
 	}
 	out.HTML = snapshot.HTML
-	_ = chromedp.Run(tab, page.StopLoading())
+	_ = session.run(work, tab, page.StopLoading())
 	return out, nil
 }
 
@@ -326,6 +297,28 @@ func allowedResourceType(kind network.ResourceType) bool {
 	return false
 }
 
+// errAnotherDocument — скрипт відкрив іншу сторінку замість перевіреної.
+var errAnotherDocument = errors.New("JavaScript відкрив іншу сторінку замість перевіреної")
+
+// sameBrowserOrigin відрізняє новий документ від зміненої адреси. Через History API скрипт може лише
+// переписати адресу того самого сайту: так магазини дописують фільтри, а документ і його метрики
+// лишаються тими самими. Перехід на інший документ брокер не пропускає, і браузер показує власну помилку.
+func sameBrowserOrigin(left, right string) bool {
+	origin := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+			return ""
+		}
+		host, err := crawler.NormalizeAuthority(u)
+		if err != nil {
+			return ""
+		}
+		return u.Scheme + "://" + host
+	}
+	l, r := origin(left), origin(right)
+	return l != "" && l == r
+}
+
 func sameBrowserURL(left, right string) bool {
 	normalize := func(raw string) string {
 		u, e := url.Parse(raw)
@@ -339,6 +332,7 @@ func sameBrowserURL(left, right string) bool {
 		u.Host = h
 		u.Fragment = ""
 		u.RawFragment = ""
+		crawler.NormalizeEscapes(u)
 		if u.Path == "" {
 			u.Path = "/"
 		}
@@ -365,7 +359,7 @@ func debuggerURL(ctx context.Context, endpoint string) (string, error) {
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("браузер Chromium недоступний: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
 	var data struct {

@@ -77,7 +77,7 @@ func initializeCompetitorSitemaps(parent context.Context, pool *pgxpool.Pool, cf
 		queue = nil
 	}
 	seen, seeds := map[string]bool{}, map[string]bool{}
-	for len(queue) > 0 && len(seen) < maxSitemapFiles && len(seeds) < geo.MaxDiscoveryURLs {
+	for len(queue) > 0 && len(seen) < enoughSitemapFiles && len(seeds) < geo.MaxDiscoveryURLs {
 		raw := queue[0]
 		queue = queue[1:]
 		normalized, origin, err := normalizeSiteURL(raw, cfg.AllowPrivateTargets)
@@ -106,7 +106,7 @@ func initializeCompetitorSitemaps(parent context.Context, pool *pgxpool.Pool, cf
 		summary.DiscoveryLimited = summary.DiscoveryLimited || cutoff
 		if index {
 			for _, candidate := range urls {
-				if len(queue) < maxSitemapFiles {
+				if len(queue) < enoughSitemapFiles {
 					queue = append(queue, candidate)
 				} else {
 					summary.DiscoveryLimited = true

@@ -99,6 +99,11 @@ func TestNormalizeTargetURLEncodesQueryLikeBrowser(t *testing.T) {
 		"/search?q=a b&c=\"d\"<e>'f'":    "/search?q=a%20b&c=%22d%22%3Ce%3E%27f%27",
 		"/search?q=%D1%87%D0%B0%D0%B9+a": "/search?q=%D1%87%D0%B0%D0%B9+a",
 		"/list?a[]=1&b={x}|y&c=100%":     "/list?a[]=1&b={x}|y&c=100%",
+		"/tg/%d2%b3oi/?q=%d1%87%2b%zz":   "/tg/%D2%B3oi/?q=%D1%87%2B%zz",
+		"/tg/ҳoi/":                       "/tg/%D2%B3oi/",
+		"/%7Euser/%41-%2f%2e%2E/a%20b/":  "/~user/A-%2F%2E%2E/a%20b/",
+		"/чай(1).pdf":                    "/%D1%87%D0%B0%D0%B9(1).pdf",
+		"/%d1%87%d0%b0%d0%b9%281%29.pdf": "/%D1%87%D0%B0%D0%B9(1).pdf",
 	} {
 		normalized, err := NormalizeTargetURL(server.URL+raw, true)
 		if err != nil {

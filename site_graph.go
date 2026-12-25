@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
+	"github.com/igor-zatochniy/seo-auditor/internal/seo"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -43,8 +45,8 @@ func siteClickDepths(ctx context.Context, adj map[int64][]graphArc) (map[int64]i
 }
 
 type siteNodeMetrics struct {
-	incoming, outgoing, broken, redirects int32
-	http                                  *int
+	incoming, outgoing, broken, redirects, unchecked int32
+	http                                             *int
 }
 type siteMetricEdge struct {
 	from               int64
@@ -91,6 +93,12 @@ func readSiteMetricBatch(ctx context.Context, pool *pgxpool.Pool, cfg Config, af
 		return nil, fmt.Errorf("read site graph after %d/%d: %w", after, ordinal, err)
 	}
 	return edges, nil
+}
+
+// siteGraphBudget росте з розміром сайту: мільйони посилань не обробити за час,
+// якого досить, щоб записати підсумок запуску, а без графа аудит не завершиться.
+func siteGraphBudget(cfg Config, pages int64) time.Duration {
+	return cfg.FinalizationTimeout + time.Duration(pages)*50*time.Millisecond
 }
 
 func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
@@ -145,7 +153,7 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 				e.http = metrics[id].http
 			}
 			total++
-			if total > maxSitePages*256 {
+			if total > maxSitePages*seo.MaxDiscoveredLinks {
 				return fmt.Errorf("site graph exceeds edge budget")
 			}
 			m := metrics[e.from]
@@ -160,10 +168,12 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 				if e.kind == "link" {
 					if !seenDest[e.fingerprint] {
 						m.outgoing++
-						if e.http != nil && *e.http >= 400 {
+						switch {
+						case e.http == nil:
+							m.unchecked++
+						case *e.http >= 400:
 							m.broken++
-						}
-						if e.http != nil && *e.http >= 300 && *e.http < 400 {
+						case *e.http >= 300:
 							m.redirects++
 						}
 						seenDest[e.fingerprint] = true
@@ -193,7 +203,7 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 	for len(ids) > 0 {
 		batch := ids[:min(len(ids), min(effectiveURLBatchSize(cfg), 100))]
 		ids = ids[len(batch):]
-		values, incoming, outgoing, broken, redirects := make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch))
+		values, incoming, outgoing, broken, redirects, unchecked := make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch)), make([]int32, len(batch))
 		alive := make([]bool, len(batch))
 		for i, id := range batch {
 			values[i] = -1
@@ -201,7 +211,7 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 				values[i] = int32(depth)
 			}
 			m := metrics[id]
-			incoming[i], outgoing[i], broken[i], redirects[i] = m.incoming, m.outgoing, m.broken, m.redirects
+			incoming[i], outgoing[i], broken[i], redirects[i], unchecked[i] = m.incoming, m.outgoing, m.broken, m.redirects, m.unchecked
 			// Видаленій сторінці внутрішні посилання не потрібні: її прибирають із sitemap.
 			alive[i] = m.http == nil || *m.http < 400
 		}
@@ -215,11 +225,11 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 				return err
 			}
 			tag, err := tx.Exec(qctx, `UPDATE audit_site_nodes n SET crawl_depth=NULLIF(v.depth,-1),internal_inlinks_count=v.incoming,
-				internal_outlinks_count=v.outgoing,broken_internal_links=v.broken,redirecting_internal_links=v.redirects,
+				internal_outlinks_count=v.outgoing,broken_internal_links=v.broken,redirecting_internal_links=v.redirects,unchecked_internal_links=v.unchecked,
 				in_sitemap=n.in_sitemap OR EXISTS(SELECT 1 FROM audit_crawl_inventory i WHERE i.run_id=n.run_id AND i.fingerprint=n.url_fingerprint AND (i.sources&2)>0),
 				orphan_candidate=(n.target_id<>1 AND (n.in_sitemap OR EXISTS(SELECT 1 FROM audit_crawl_inventory i WHERE i.run_id=n.run_id AND i.fingerprint=n.url_fingerprint AND (i.sources&2)>0)) AND v.depth=-1 AND v.incoming=0 AND v.alive)
-				FROM unnest($2::BIGINT[],$3::INT[],$4::INT[],$5::INT[],$6::INT[],$7::INT[],$8::BOOLEAN[]) v(id,depth,incoming,outgoing,broken,redirects,alive)
-				WHERE n.run_id=$1 AND n.target_id=v.id`, cfg.RunID, batch, values, incoming, outgoing, broken, redirects, alive)
+				FROM unnest($2::BIGINT[],$3::INT[],$4::INT[],$5::INT[],$6::INT[],$7::INT[],$8::BOOLEAN[],$9::INT[]) v(id,depth,incoming,outgoing,broken,redirects,alive,unchecked)
+				WHERE n.run_id=$1 AND n.target_id=v.id`, cfg.RunID, batch, values, incoming, outgoing, broken, redirects, alive, unchecked)
 			if err != nil {
 				return err
 			}
@@ -235,10 +245,11 @@ func finalizeSiteGraph(ctx context.Context, pool *pgxpool.Pool, cfg Config) erro
 	return setSiteGraphReady(ctx, pool, cfg, true)
 }
 
-// В RAM залишаються відстані та frontier, а не до 5 млн ребер графа.
+// В RAM залишаються відстані та frontier, а не до 20 млн ребер графа.
 // Кеш лише чотирьох пакетів також не створює SQL-запит на кожен крок довгого ланцюга.
 func siteDatabaseClickDepths(ctx context.Context, pool *pgxpool.Pool, cfg Config, identities map[[32]byte]int64) (map[int64]int, error) {
 	const sourceBatchSize = 32
+	const edgeBudget = sourceBatchSize * seo.MaxDiscoveredLinks
 	depths := map[int64]int{1: 0}
 	queue := []int64{1}
 	queued := map[int64]bool{1: true}
@@ -259,7 +270,7 @@ func siteDatabaseClickDepths(ctx context.Context, pool *pgxpool.Pool, cfg Config
 				rows, err := pool.Query(qctx, `SELECT e.from_target_id,e.to_fingerprint,CASE WHEN e.kind='redirect' THEN 0 ELSE 1 END
 				FROM audit_site_edges e
 				WHERE e.run_id=$1 AND e.from_target_id>=$2 AND e.from_target_id<$2+$3 AND e.is_internal AND NOT e.nofollow
-				ORDER BY e.from_target_id,e.ordinal LIMIT $4`, cfg.RunID, block, sourceBatchSize, sourceBatchSize*256+1)
+				ORDER BY e.from_target_id,e.ordinal LIMIT $4`, cfg.RunID, block, sourceBatchSize, edgeBudget+1)
 				if err != nil {
 					return err
 				}
@@ -277,7 +288,7 @@ func siteDatabaseClickDepths(ctx context.Context, pool *pgxpool.Pool, cfg Config
 						return fmt.Errorf("invalid site edge fingerprint")
 					}
 					count++
-					if count > sourceBatchSize*256 {
+					if count > edgeBudget {
 						return fmt.Errorf("site depth batch exceeds edge budget")
 					}
 					to, known := identities[[32]byte(fingerprint)]

@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,8 +108,102 @@ func TestRenderingFailureKeepsResponseResult(t *testing.T) {
 		t.Fatalf("lost raw result: %s %s %s %v", status, title, renderStatus, err)
 	}
 	var encoded []byte
-	if err := pool.QueryRow(ctx, "SELECT rendering FROM audit_results WHERE run_id=$1", cfg.RunID).Scan(&encoded); err != nil || !json.Valid(encoded) {
-		t.Fatal("invalid JSON")
+	var saved seo.RenderComparison
+	if err := pool.QueryRow(ctx, "SELECT rendering FROM audit_results WHERE run_id=$1", cfg.RunID).Scan(&encoded); err != nil || json.Unmarshal(encoded, &saved) != nil {
+		t.Fatalf("invalid JSON: %s", encoded)
+	}
+	if saved.Performance == nil || saved.Performance.Status != "failed" || saved.Performance.Error != saved.Error {
+		t.Fatalf("lab result without a browser: %+v", saved.Performance)
+	}
+	// Перелік перевірок має пояснити, чому JavaScript не виконано.
+	run, err := loadWebRun(ctx, pool, cfg, cfg.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := loadIssuesReport(ctx, pool, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range report.Checks {
+		if check.Key == "main_content_js" && (check.State != checkInsufficient || !strings.Contains(check.Detail, "на 0 із 1") || !strings.Contains(check.Detail, "Chromium недоступний")) {
+			t.Fatalf("причину не показано: %+v", check)
+		}
+	}
+}
+
+// Скрипт шаблону для порівняння DOM завантажується один раз, а не з кожною сторінкою.
+func TestRenderingAsksForSharedFilesOnce(t *testing.T) {
+	endpoint := os.Getenv("RENDER_TEST_BROWSER_URL")
+	if endpoint == "" {
+		t.Skip("RENDER_TEST_BROWSER_URL не налаштовано")
+	}
+	ctx, pool, cfg := webIntegration(t)
+	cfg.RenderJavaScript, cfg.RenderBrowserURL = true, endpoint
+	var scripts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			http.NotFound(w, r)
+		case "/app.js":
+			scripts.Add(1)
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = io.WriteString(w, `document.querySelector("h1").textContent="після "+location.pathname`)
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<title>x</title><h1>до</h1><script src="/app.js"></script>`)
+		}
+	}))
+	defer server.Close()
+	if err := createExplicitAuditRun(ctx, pool, &cfg, []string{server.URL + "/a", server.URL + "/b", server.URL + "/c"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := executeCapturedAuditRun(ctx, pool, cfg, false); code != exitSuccess {
+		t.Fatalf("exit=%d", code)
+	}
+	var rendered int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM audit_results WHERE run_id=$1 AND rendering->'rendered'->>'h1' LIKE 'після /_'`, cfg.RunID).Scan(&rendered); err != nil || rendered != 3 {
+		t.Fatalf("скрипт виконано на %d із 3 сторінок, err=%v", rendered, err)
+	}
+	// Одне завантаження для порівняння і по одному для вимірювання швидкості.
+	if got := scripts.Load(); got != 4 {
+		t.Fatalf("запитів до скрипта: %d, очікується 4", got)
+	}
+}
+
+// Коли аудит витримує паузи між файлами, другий прохід нічого не виміряє.
+func TestRenderingSkipsSpeedWhenRequestsArePaced(t *testing.T) {
+	endpoint := os.Getenv("RENDER_TEST_BROWSER_URL")
+	if endpoint == "" {
+		t.Skip("RENDER_TEST_BROWSER_URL не налаштовано")
+	}
+	ctx, pool, cfg := webIntegration(t)
+	cfg.RenderJavaScript, cfg.RenderBrowserURL, cfg.RateLimitInterval = true, endpoint, 200*time.Millisecond
+	var pages atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/page":
+			pages.Add(1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<title>x</title><h1>x</h1>`+`<script src="/a.js"></script><script src="/b.js"></script><script src="/c.js"></script>`)
+		case strings.HasSuffix(r.URL.Path, ".js"):
+			w.Header().Set("Content-Type", "text/javascript")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	if err := createExplicitAuditRun(ctx, pool, &cfg, []string{server.URL + "/page"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := executeCapturedAuditRun(ctx, pool, cfg, false); code != exitSuccess {
+		t.Fatalf("exit=%d", code)
+	}
+	var status, speed, note string
+	if err := pool.QueryRow(ctx, `SELECT rendering->>'status',rendering->'performance'->>'status',rendering->'performance'->'warnings'->>0 FROM audit_results WHERE run_id=$1`, cfg.RunID).Scan(&status, &speed, &note); err != nil {
+		t.Fatal(err)
+	}
+	if status != "completed" || speed != "skipped" || !strings.Contains(note, "витримував паузи") || pages.Load() != 1 {
+		t.Fatalf("DOM %s, швидкість %s (%s), запитів сторінки %d", status, speed, note, pages.Load())
 	}
 }
 

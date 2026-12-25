@@ -1,6 +1,9 @@
 package international
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLanguageCodes(t *testing.T) {
 	for _, v := range []string{"en", "uk-UA", "es-ES", "pl", "zh-Hans", "zh-Hant-TW", "x-default"} {
@@ -44,19 +47,28 @@ func TestHreflangDiagnostics(t *testing.T) {
 			}
 		})
 	}
-	p := Page{Fingerprint: "en", HTML: &Evidence{Links: []Alternate{self}, Complete: true}, Sitemap: &Evidence{Links: []Alternate{other}, Complete: true}}
-	Diagnose(&p)
-	found := false
-	for _, i := range p.Issues {
-		found = found || i.Code == "html_sitemap_mismatch"
+	codes := func(p *Page) map[string]string {
+		Diagnose(p)
+		found := map[string]string{}
+		for _, i := range p.Issues {
+			found[i.Code] = i.Severity + " " + i.Message
+		}
+		return found
 	}
-	if !found {
-		t.Fatal("different channels accepted")
+	moved := self
+	moved.URL, moved.Fingerprint = "https://example.com/moved", "moved"
+	p := Page{Fingerprint: "en", HTML: &Evidence{Links: []Alternate{self}, Complete: true}, Sitemap: &Evidence{Links: []Alternate{moved}, Complete: true}}
+	if got := codes(&p)["html_sitemap_mismatch"]; !strings.HasPrefix(got, "error ") || !strings.Contains(got, ": en.") {
+		t.Fatalf("different addresses accepted: %q", got)
+	}
+	p.Sitemap.Links = []Alternate{other}
+	if got := codes(&p); got["html_sitemap_mismatch"] != "" || !strings.HasPrefix(got["html_sitemap_languages"], "review ") || !strings.Contains(got["html_sitemap_languages"], "лише в HTML — en; лише в sitemap — es") {
+		t.Fatalf("different languages are not an error: %v", got)
 	}
 	p.HTML.Complete = false
 	Diagnose(&p)
 	for _, i := range p.Issues {
-		if i.Code == "html_sitemap_mismatch" || (i.Source == "html" && i.Code == "missing_x_default") {
+		if strings.HasPrefix(i.Code, "html_sitemap_") || (i.Source == "html" && i.Code == "missing_x_default") {
 			t.Fatal("absence inferred from incomplete evidence")
 		}
 	}

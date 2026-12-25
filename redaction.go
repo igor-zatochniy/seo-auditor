@@ -65,7 +65,7 @@ var sensitiveQueryKeyFragments = []string{
 	"useremail",
 }
 
-var urlInTextPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
+var urlInTextPattern = regexp.MustCompile(`https?://[^\s"'<>«»“”„]+`)
 
 func redactURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
@@ -204,6 +204,10 @@ func redactText(raw string) string {
 
 	return urlInTextPattern.ReplaceAllStringFunc(raw, func(candidate string) string {
 		urlValue, suffix := trimTrailingURLPunctuation(candidate)
+		// Адресу без секретів лишаємо такою, якою її написано: інакше кирилиця в анкорі стане кодами.
+		if parsed, err := url.Parse(urlValue); err == nil && parsed.User == nil && parsed.Fragment == "" && redactQuery(parsed.RawQuery) == parsed.RawQuery {
+			return candidate
+		}
 		return redactURL(urlValue) + suffix
 	})
 }
@@ -247,6 +251,13 @@ func sanitizeSEODataForStorage(data SEOData) SEOData {
 				set.URLs[i] = sanitizeGEOTextForStorage(redactURL(set.URLs[i]), 1024)
 			}
 			copy.Canonicals = &set
+		}
+		for _, list := range []*[]string{&copy.EmptyAlt, &copy.MissingAlt} {
+			images := append([]string(nil), *list...)
+			for i := range images {
+				images[i] = sanitizeGEOTextForStorage(redactURL(images[i]), 400)
+			}
+			*list = images
 		}
 		if copy.HeadBreak != nil {
 			head := *copy.HeadBreak

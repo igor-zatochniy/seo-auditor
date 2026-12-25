@@ -15,8 +15,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const maxSitePages = 20000
-const sitemapFrontierBase = 1000
+const (
+	maxSitePages        = 20000
+	sitemapFrontierBase = 1000
+	// Глибше десяти рівнів ховаються каталоги, де є лише посилання на наступну сторінку.
+	maxSiteDepth = 100
+)
 
 type siteCrawlOptions struct {
 	RootURL          string `json:"root_url"`
@@ -77,8 +81,8 @@ func normalizeSiteURL(raw string, allowPrivate bool) (string, string, error) {
 }
 
 func validateSiteOptions(options *siteCrawlOptions, allowPrivate bool) error {
-	if options.MaxPages < 1 || options.MaxPages > maxSitePages || options.MaxDepth < 0 || options.MaxDepth > 10 {
-		return fmt.Errorf("site crawl: 1–20000 сторінок, глибина 0–10")
+	if options.MaxPages < 1 || options.MaxPages > maxSitePages || options.MaxDepth < 0 || options.MaxDepth > maxSiteDepth {
+		return fmt.Errorf("site crawl: 1–20000 сторінок, глибина 0–100")
 	}
 	root, _, err := normalizeSiteURL(options.RootURL, allowPrivate)
 	if err != nil {

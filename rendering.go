@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/igor-zatochniy/seo-auditor/internal/performance"
@@ -50,16 +51,27 @@ func (b *renderCapture) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func renderPageComparison(ctx context.Context, cfg Config, target string, body []byte, headers http.Header, raw SEOData, pageClient, robotsClient *http.Client, cache *robotsPolicyCache) *seo.RenderComparison {
+// renderPageComparison повертає також, скільки файли сторінки чекали через паузи аудиту.
+func renderPageComparison(ctx context.Context, cfg Config, target string, body []byte, headers http.Header, raw SEOData, pageClient, robotsClient *http.Client, cache *robotsPolicyCache) (result *seo.RenderComparison, waited time.Duration) {
 	start := time.Now()
-	result := &seo.RenderComparison{Status: "failed", Raw: seo.Snapshot(raw)}
+	result = &seo.RenderComparison{Status: "failed", Raw: seo.Snapshot(raw)}
 	result.MainContentDependency = seo.AssessMainContentDependency(result.Raw, nil, false)
 	defer func() { result.DurationMS = time.Since(start).Milliseconds() }()
 	ctx, cancel := context.WithTimeout(ctx, effectiveRenderTimeout(cfg))
 	defer cancel()
+	ctx, wait := withPageFiles(ctx)
+	defer func() { waited = time.Duration(wait.total.Load()) }()
 	out, err := render.Page(ctx, cfg.RenderBrowserURL, target, UserAgentStr, render.Resource{Status: 200, Header: headers, Body: body}, cfg.MaxHTMLBodyBytes,
-		func(ctx context.Context, address string) (render.Resource, error) {
-			return fetchRenderResource(ctx, address, cfg, pageClient, robotsClient, cache)
+		func(ctx context.Context, request render.Request) (render.Resource, error) {
+			files := renderFilesFrom(ctx)
+			if file, ok := files.get(request); ok {
+				return file, nil
+			}
+			file, err := fetchBrowserResource(ctx, request, cfg, pageClient, robotsClient, cache, render.MaxResourceBytes, false)
+			if err == nil {
+				files.add(request, file)
+			}
+			return file, err
 		})
 	result.Requests = out.Requests
 	result.Blocked = out.Blocked
@@ -69,8 +81,8 @@ func renderPageComparison(ctx context.Context, cfg Config, target string, body [
 	result.Resources, result.ResourcesTruncated = out.Resources, out.ResourcesTruncated
 	result.Agentic = out.Agentic
 	if err != nil {
-		result.Error = sanitizeError(err)
-		return result
+		result.Error, result.Unavailable = sanitizeError(err), errors.Is(err, render.ErrUnavailable)
+		return result, 0
 	}
 	// Серіалізація DOM завжди UTF-8, HTTP-заголовки robots залишаються початковими.
 	h := headers.Clone()
@@ -78,44 +90,70 @@ func renderPageComparison(ctx context.Context, cfg Config, target string, body [
 	data, err := seo.ParsePageForComparison(&http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(out.HTML))}, target, cfg.MaxHTMLBodyBytes, cfg.MaxHTMLTokenBytes, cfg.DiscoverRenderedLinks)
 	if err != nil {
 		result.Error = sanitizeError(err)
-		return result
+		return result, 0
 	}
 	result.Rendered = seo.Snapshot(data)
 	result.DiscoveredLinks, result.LinksTruncated = data.DiscoveredLinks, data.LinksTruncated
 	result.Delta = seo.Compare(result.Raw, result.Rendered)
 	result.Status = "completed"
-	if out.Blocked > 0 || len(out.Warnings) > 0 || !result.Raw.Complete || !result.Rendered.Complete {
+	if out.Incomplete || !result.Raw.Complete || !result.Rendered.Complete {
 		result.Status = "partial"
 	}
 	result.MainContentDependency = seo.AssessMainContentDependency(result.Raw, result.Rendered, result.Status == "completed")
-	return result
+	return result, 0
 }
 
-func fetchRenderResource(ctx context.Context, address string, cfg Config, pageClient, robotsClient *http.Client, cache *robotsPolicyCache) (render.Resource, error) {
-	return fetchBrowserResource(ctx, address, cfg, pageClient, robotsClient, cache, render.MaxResourceBytes, false)
+// maxPageFileWait — скільки разом можуть чекати файли сторінки, щоб LCP ще
+// показував швидкість сайту, а не наші паузи між запитами.
+const maxPageFileWait = 300 * time.Millisecond
+
+const pacedFilesNote = "аудит витримував паузи між запитами до сайту, тому файли сторінки завантажувалися довше, ніж у відвідувача."
+
+// renderPage порівнює HTML із DOM і вимірює швидкість в окремому проході.
+func renderPage(ctx context.Context, cfg Config, target string, body []byte, headers http.Header, raw SEOData, pageClient, robotsClient *http.Client, cache *robotsPolicyCache) *seo.RenderComparison {
+	if files := renderFilesFrom(ctx); files != nil && files.client != nil {
+		pageClient = files.client
+	}
+	result, waited := renderPageComparison(ctx, cfg, target, body, headers, raw, pageClient, robotsClient, cache)
+	switch {
+	case result.Unavailable:
+		result.Performance = &performance.Result{Status: "failed", Error: result.Error}
+	case waited > maxPageFileWait:
+		// Другий прохід лише додав би сайту запитів: із паузами він нічого не виміряє.
+		result.Performance = &performance.Result{Status: "skipped", Warnings: []string{"Швидкість не виміряно: " + pacedFilesNote}}
+	default:
+		result.Performance = measurePagePerformance(ctx, cfg, target, pageClient, robotsClient, cache)
+	}
+	result.Performance.Classify()
+	return result
 }
 
 func measurePagePerformance(ctx context.Context, cfg Config, target string, pageClient, robotsClient *http.Client, cache *robotsPolicyCache) *performance.Result {
 	ctx, cancel := context.WithTimeout(ctx, effectiveRenderTimeout(cfg))
 	defer cancel()
-	first := true
-	r, err := render.Measure(ctx, cfg.RenderBrowserURL, target, UserAgentStr, func(ctx context.Context, address string) (render.Resource, error) {
-		main := first
-		first = false
+	ctx, wait := withPageFiles(ctx)
+	var opened atomic.Bool
+	r, err := render.Measure(ctx, cfg.RenderBrowserURL, target, UserAgentStr, func(ctx context.Context, request render.Request) (render.Resource, error) {
+		main := !opened.Swap(true)
 		limit := int64(render.MaxResourceBytes)
 		if main {
 			limit = cfg.MaxHTMLBodyBytes
 		}
-		return fetchBrowserResource(ctx, address, cfg, pageClient, robotsClient, cache, limit, main)
+		return fetchBrowserResource(ctx, request, cfg, pageClient, robotsClient, cache, limit, main)
 	})
 	if err != nil {
 		r.Error = sanitizeError(err)
 	}
+	if r.LCPMS != nil && time.Duration(wait.total.Load()) > maxPageFileWait {
+		r.LCPMS = nil
+		r.Warnings = append(r.Warnings, "LCP не показано: "+pacedFilesNote)
+		r.Classify()
+	}
 	return r
 }
 
-func fetchBrowserResource(ctx context.Context, address string, cfg Config, pageClient, robotsClient *http.Client, cache *robotsPolicyCache, limit int64, mainDocument bool) (render.Resource, error) {
-	normalized, err := normalizeTargetURL(address, cfg.AllowPrivateTargets)
+func fetchBrowserResource(ctx context.Context, request render.Request, cfg Config, pageClient, robotsClient *http.Client, cache *robotsPolicyCache, limit int64, mainDocument bool) (render.Resource, error) {
+	normalized, err := normalizeTargetURL(request.URL, cfg.AllowPrivateTargets)
 	if err != nil {
 		return render.Resource{}, &render.ResourceFailure{Code: "invalid_target"}
 	}
@@ -123,9 +161,12 @@ func fetchBrowserResource(ctx context.Context, address string, cfg Config, pageC
 	if err != nil || !allowed {
 		return render.Resource{}, &render.ResourceFailure{Code: "robots_denied"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, normalized, nil)
+	req, err := http.NewRequestWithContext(ctx, request.Method, normalized, nil)
 	if err != nil {
 		return render.Resource{}, err
+	}
+	if request.Header != nil {
+		req.Header = request.Header.Clone()
 	}
 	req.Header.Set("User-Agent", UserAgentStr)
 	resp, err := pageClient.Do(req)

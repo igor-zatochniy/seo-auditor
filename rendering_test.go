@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/igor-zatochniy/seo-auditor/internal/render"
 	"github.com/igor-zatochniy/seo-auditor/internal/seo"
 )
 
@@ -19,7 +20,7 @@ func TestRenderingRejectsPrivateResourcesAndHonorsRobots(t *testing.T) {
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	cache := newRobotsPolicyCache(time.Minute, 8)
 	for _, address := range []string{"http://127.0.0.1/private", "http://169.254.169.254/latest/meta-data", "file:///etc/passwd", "http://user:pass@example.com/"} {
-		if _, err := fetchRenderResource(context.Background(), address, cfg, client, client, cache); err == nil {
+		if _, err := fetchBrowserResource(context.Background(), render.Request{Method: http.MethodGet, URL: address}, cfg, client, client, cache, render.MaxResourceBytes, false); err == nil {
 			t.Fatalf("unsafe URL accepted: %s", address)
 		}
 	}
@@ -34,8 +35,32 @@ func TestRenderingRejectsPrivateResourcesAndHonorsRobots(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.AllowPrivateTargets = true
-	if _, err := fetchRenderResource(context.Background(), server.URL+"/private", cfg, server.Client(), server.Client(), newRobotsPolicyCache(time.Minute, 8)); err == nil || hits != 0 {
+	if _, err := fetchBrowserResource(context.Background(), render.Request{Method: http.MethodGet, URL: server.URL + "/private"}, cfg, server.Client(), server.Client(), newRobotsPolicyCache(time.Minute, 8), render.MaxResourceBytes, false); err == nil || hits != 0 {
 		t.Fatalf("robots bypass: %v, hits %d", err, hits)
+	}
+}
+
+// Сервер дозволяє іншим сайтам читати дані лише тоді, коли бачить Origin.
+func TestRenderingSendsPageHeaders(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+		_, _ = io.WriteString(w, r.Method+" "+r.Header.Get("X-Lang")+" "+r.UserAgent())
+	}))
+	defer server.Close()
+	cfg := Config{Workers: 1, RobotsTotalTimeout: time.Second, HTTPAttemptTimeout: time.Second, AllowPrivateTargets: true}
+	header := http.Header{"Origin": {"https://shop.test"}, "X-Lang": {"uk"}}
+	for _, method := range []string{http.MethodGet, http.MethodOptions} {
+		file, err := fetchBrowserResource(t.Context(), render.Request{Method: method, URL: server.URL + "/api", Header: header}, cfg, server.Client(), server.Client(), newRobotsPolicyCache(time.Minute, 8), render.MaxResourceBytes, false)
+		if err != nil || file.Header.Get("Access-Control-Allow-Origin") != "https://shop.test" || string(file.Body) != method+" uk "+UserAgentStr {
+			t.Fatalf("%s: %q, %v, %v", method, file.Body, file.Header, err)
+		}
+	}
+	if header.Get("User-Agent") != "" {
+		t.Fatal("заголовки запиту змінено")
 	}
 }
 

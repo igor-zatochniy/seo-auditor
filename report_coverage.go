@@ -50,12 +50,30 @@ type reportCoverage struct {
 	Warning          string  `json:"warning"`
 	// Reasons коротко пояснює, чого саме бракує в неповному обході.
 	Reasons []string `json:"reasons,omitempty"`
+	// Missed — відомі сторінки без перевірки, коли іншого в обході не бракує;
+	// Unanswered — ті з них, які не показав сам сайт.
+	Missed     int64 `json:"-"`
+	Unanswered int64 `json:"-"`
+}
+
+// nearlyComplete: одна сторінка з тисячі, яка не відповіла або не вмістилась у
+// ліміт, не заважає висновку про решту сайту, якщо про неї сказано поруч.
+func (c *reportCoverage) nearlyComplete() bool {
+	return c.Missed > 0 && c.Missed*100 <= c.Expected
+}
+
+func (c *reportCoverage) missedNote() string {
+	reason := "спрацював ліміт аудиту"
+	if c.Missed == c.Unanswered {
+		reason = "сайт їх не показав"
+	}
+	return fmt.Sprintf("Не перевірено сторінок: %d із %d, %s.", c.Missed, c.Expected, reason)
 }
 
 func loadReportCoverage(ctx context.Context, q reportQuerier, id string) (*reportCoverage, error) {
 	var c reportCoverage
-	var finished, deferred, legacy bool
-	var unanswered, unvisited, truncated int64
+	var finished, pageLimit, legacy bool
+	var overLimit, tooDeep, unvisited, truncated int64
 	err := q.QueryRow(ctx, `WITH known AS (
  SELECT fingerprint,sources,deferred,url_shape FROM audit_crawl_inventory WHERE run_id=$1
  UNION ALL SELECT n.url_fingerprint,CASE WHEN n.in_sitemap THEN 2 ELSE 0 END,0,NULL::JSONB FROM audit_site_nodes n
@@ -66,14 +84,16 @@ func loadReportCoverage(ctx context.Context, q reportQuerier, id string) (*repor
  COUNT(*) FILTER(WHERE n.target_id IS NULL AND (k.sources&2)=0 AND k.url_shape->>'resource_hint'='true') resource_hints,
  COUNT(*) FILTER(WHERE r.scan_status='file') unsupported_type,
  COUNT(*) FILTER(WHERE n.target_id IS NULL AND (k.deferred&8)>0) excluded,
- COUNT(*) FILTER(WHERE n.target_id IS NULL AND (k.deferred&16)>0) skipped_variants
+ COUNT(*) FILTER(WHERE n.target_id IS NULL AND (k.deferred&16)>0) skipped_variants,
+ COUNT(*) FILTER(WHERE n.target_id IS NULL AND (k.deferred&1)>0 AND (k.deferred&24)=0 AND COALESCE(k.url_shape->>'resource_hint','')<>'true') too_deep,
+ COUNT(*) FILTER(WHERE n.target_id IS NULL AND (k.deferred&3)=2 AND (k.deferred&24)=0 AND COALESCE(k.url_shape->>'resource_hint','')<>'true') over_limit,COUNT(n.target_id) pages
  FROM known k LEFT JOIN audit_site_nodes n ON n.run_id=$1 AND n.url_fingerprint=k.fingerprint LEFT JOIN audit_results r ON r.run_id=n.run_id AND r.target_id=n.target_id)
  SELECT s.root_safe_url,s.max_pages,s.max_depth,c.known,c.expected,c.checked,c.sitemap_known,c.sitemap_checked,c.resource_hints,c.unsupported_type,c.excluded,c.skipped_variants,s.sitemap_state,
  (`+siteGraphPartialSQL+`),s.discovery_warning,
- ar.status IN ('completed','completed_with_errors') AND s.graph_ready,`+siteDeferredSQL+`,`+siteUnansweredSQL+`,`+siteUnvisitedSQL+`,`+siteTruncatedSQL+`,
+ ar.status IN ('completed','completed_with_errors') AND s.graph_ready,c.over_limit>0 OR s.limit_reached AND (c.too_deep=0 OR c.pages>=s.max_pages),c.over_limit,c.too_deep,`+siteUnansweredSQL+`,`+siteUnvisitedSQL+`,`+siteTruncatedSQL+`,
  NOT COALESCE(i.captured,FALSE) OR COALESCE(i.limited,FALSE)
  FROM audit_site_crawls s JOIN audit_runs ar ON ar.id=s.run_id CROSS JOIN counts c
- LEFT JOIN audit_crawl_inventory_state i ON i.run_id=s.run_id WHERE s.run_id=$1`, id).Scan(&c.Root, &c.MaxPages, &c.MaxDepth, &c.Known, &c.Expected, &c.Checked, &c.SitemapKnown, &c.SitemapChecked, &c.ResourceHints, &c.UnsupportedTypes, &c.Excluded, &c.SkippedVariants, &c.SitemapState, &c.GraphPartial, &c.Warning, &finished, &deferred, &unanswered, &unvisited, &truncated, &legacy)
+ LEFT JOIN audit_crawl_inventory_state i ON i.run_id=s.run_id WHERE s.run_id=$1`, id).Scan(&c.Root, &c.MaxPages, &c.MaxDepth, &c.Known, &c.Expected, &c.Checked, &c.SitemapKnown, &c.SitemapChecked, &c.ResourceHints, &c.UnsupportedTypes, &c.Excluded, &c.SkippedVariants, &c.SitemapState, &c.GraphPartial, &c.Warning, &finished, &pageLimit, &overLimit, &tooDeep, &c.Unanswered, &unvisited, &truncated, &legacy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -87,9 +107,10 @@ func loadReportCoverage(ctx context.Context, q reportQuerier, id string) (*repor
 		text  string
 	}{
 		{!finished, "аудит не завершено"},
-		{deferred, fmt.Sprintf("спрацював ліміт: до %d сторінок, глибина %d", c.MaxPages, c.MaxDepth)},
+		{pageLimit, fmt.Sprintf("спрацював ліміт сторінок (%d)", c.MaxPages)},
+		{tooDeep > 0, fmt.Sprintf("глибше %d-го рівня залишилися сторінки (знайдено %d), збільште глибину обходу", c.MaxDepth, tooDeep)},
 		{unvisited > 0, fmt.Sprintf("ще не перевірено сторінок: %d", unvisited)},
-		{unanswered > 0, fmt.Sprintf("сторінок, які сайт не показав (немає відповіді, заборона доступу або помилка сервера): %d", unanswered)},
+		{c.Unanswered > 0, fmt.Sprintf("сторінок, які сайт не показав (немає відповіді, заборона доступу або помилка сервера): %d", c.Unanswered)},
 		{c.Excluded > 0, fmt.Sprintf("за вашими винятками пропущено адрес: %d", c.Excluded)},
 		{c.SitemapState == "partial" || c.SitemapState == "pending", "sitemap прочитано не повністю"},
 		{truncated > 0, fmt.Sprintf("сторінок, де враховано не всі посилання: %d", truncated)},
@@ -98,6 +119,9 @@ func loadReportCoverage(ctx context.Context, q reportQuerier, id string) (*repor
 		if reason.found {
 			c.Reasons = append(c.Reasons, reason.text)
 		}
+	}
+	if finished && c.Excluded == 0 && c.SitemapState != "partial" && c.SitemapState != "pending" && truncated == 0 && !legacy {
+		c.Missed = overLimit + tooDeep + unvisited + c.Unanswered
 	}
 	if c.SitemapKnown > 0 {
 		c.SitemapPercent = 100 * float64(c.SitemapChecked) / float64(c.SitemapKnown)

@@ -51,7 +51,10 @@ type HTTPObservation struct {
 	Parallel int `json:"parallel,omitempty"`
 	// CalmMS — повторний вимір після обходу, коли сервер не навантажено.
 	CalmMS *int64 `json:"calm_ms,omitempty"`
-	Slow   bool   `json:"slow"`
+	// LoadMS і CalmLoadMS — час до кінця сторінки, а не до першого байта.
+	LoadMS     *int64 `json:"load_ms,omitempty"`
+	CalmLoadMS *int64 `json:"calm_load_ms,omitempty"`
+	Slow       bool   `json:"slow"`
 }
 
 type TextBlock struct {
