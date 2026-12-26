@@ -1,4 +1,5 @@
 "use strict";
+const app = require("./app.cjs");
 const assert=require("node:assert/strict"),http=require("node:http"),fs=require("node:fs/promises"),path=require("node:path"),{chromium}=require("playwright");
 const base=process.env.AUDITOR_BASE_URL||"http://localhost:8100",token=process.env.AUDITOR_ACCESS_TOKEN,artifacts=process.env.AUDITOR_ARTIFACT_DIR||path.join(process.cwd(),"crawl-diagnostics-artifacts");
 const address=new URL(base);if(!token||address.protocol!=="http:"||!["localhost","127.0.0.1"].includes(address.hostname)||address.port==="8081")throw Error("Потрібен окремий стенд, не 8081");
@@ -20,10 +21,8 @@ async function main(){
  let scheduleID="";
  try{
   await page.goto(base+"/#access_token="+encodeURIComponent(token));await page.locator("#audit-form").waitFor();
-  await page.locator('[name="mode"][value="site"]').check();await page.locator("#root-url").fill(root);await page.locator("#max-pages").fill("2");await page.locator("#max-depth").fill("0");
-  const navigation=page.waitForURL(url=>/^\/audits\/[0-9a-f-]+$/.test(url.pathname));await page.locator("#submit").click();await navigation;const run=new URL(page.url()).pathname.split("/").pop();
-  await page.waitForFunction(()=>document.querySelector("#run-status")?.textContent.includes("Завершено"),null,{timeout:60000});
-  await page.locator("#tab-coverage").click();await page.locator("#coverage-rows tr").first().waitFor();await page.waitForFunction(()=>document.querySelector("#coverage-summary")?.textContent.includes("Відомі URL"));
+  const run=await app.start(page,root,{site:true,pages:2,depth:0});
+  await app.openData(page,"coverage");await page.locator("#coverage-rows tr").first().waitFor();await page.waitForFunction(()=>document.querySelector("#coverage-summary")?.textContent.includes("Відомі URL"));
   const coverage=await api(`/api/audits/${run}/coverage`);assert.equal(coverage.summary.known,6);assert.equal(coverage.meta.partial,true);assert(!JSON.stringify(coverage).includes("fixture-private-token"));
   await page.locator("#coverage-import").click();await page.locator("#coverage-file").setInputFiles({name:"gsc.csv",mimeType:"text/csv",buffer:Buffer.from(`Page,Clicks\n${root}/a?page=98765&token=fixture-csv-private,1`)});await page.locator("#coverage-important").check();await page.locator('#coverage-import-form button[type="submit"]').click();await page.locator("#coverage-import-dialog").waitFor({state:"hidden"});
   const imported=await api(`/api/audits/${run}/coverage`);assert.equal(imported.summary.gsc,1);assert(!JSON.stringify(imported).includes("fixture-csv-private"));
@@ -39,7 +38,7 @@ async function main(){
   await page.screenshot({path:path.join(artifacts,"rules-editor-desktop.png"),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(artifacts,"rules-editor-mobile.png"),fullPage:true});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.setViewportSize({width:1440,height:1000});await page.locator('[data-close="audit-rules-dialog"]').click();
   const runs=[];for(const status of [200,404,200]){fixtureStatus=status;const result=await api(`/api/schedules/${scheduleID}/run`,{});runs.push(result.id);const report=await waitRules(result.id);assert.equal(report.items[0].checks[0].state,status===200?"pass":"fail");}
   const alerts=await api(`/api/changes?run_id=${runs[2]}`);assert(alerts.items.some(v=>v.kind.startsWith("rule_")&&v.after_value.includes("Виправлено")));
-  await page.goto(base+"/audits/"+runs[2]);await page.locator("#tab-rules").click();await page.waitForFunction(()=>document.querySelector("#rules-status")?.textContent.includes("Перевірено"));assert(await page.evaluate(()=>!window.__diagnosticXSS));
+  await page.goto(base+"/audits/"+runs[2]);await app.openData(page,"rules");await page.waitForFunction(()=>document.querySelector("#rules-status")?.textContent.includes("Перевірено"));assert(await page.evaluate(()=>!window.__diagnosticXSS));
   await page.screenshot({path:path.join(artifacts,"rules-report-desktop.png"),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(artifacts,"rules-report-mobile.png"),fullPage:true});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert.deepEqual(errors,[]);
   await fs.writeFile(path.join(artifacts,"verification.json"),JSON.stringify({run,scheduleID,runs,checks:["SEO preserved","coverage","GSC privacy","pagination buckets","facets counts","rule editor","new/resolved alerts","XSS","desktop/mobile"],errors},null,2));
   console.log("PASS: crawl coverage, GSC privacy, facets, custom rules, scheduled alerts, XSS, desktop/mobile");

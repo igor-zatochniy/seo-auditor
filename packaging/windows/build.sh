@@ -58,6 +58,7 @@ cp "$native"/share/extension/plpgsql* "$pgsql/share/extension/"
 echo "Ліцензії"
 cp LICENSE "$program/licenses/SEO Auditor.txt"
 cp "$here"/licenses/* "$program/licenses/"
+cp web/static/fonts/LICENSE.txt "$program/licenses/IBM Plex.txt"
 GOOS=windows GOARCH=amd64 go list -deps -f '{{with .Module}}{{if .Dir}}{{.Path}}|{{.Dir}}{{end}}{{end}}' . | sort -u | while IFS='|' read -r module dir; do
   [[ $module == github.com/igor-zatochniy/* ]] && continue
   license=$(find "$dir" -maxdepth 1 -iname 'license*' -o -maxdepth 1 -iname 'copying*' | head -1)

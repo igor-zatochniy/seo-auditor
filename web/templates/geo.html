@@ -1,10 +1,8 @@
 <!doctype html>
 <html lang="uk">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Готовність до GEO · SEO Auditor</title>
-  <link rel="stylesheet" href="/static/app.css">
+  {{template "head"}}
+  <title>AI-видимість · SEO Auditor</title>
   <link rel="stylesheet" href="/static/geo.css">
   <link rel="stylesheet" href="/static/geo-strategy.css">
   <link rel="stylesheet" href="/static/geo-opportunities.css">
@@ -19,15 +17,15 @@
   <script src="/static/geo.js" defer></script>
   <script src="/static/dialogs.js" defer></script>
 </head>
-<body>
-  <header class="app-header"><a class="brand" href="/">SEO Auditor<span class="local-label">ЛОКАЛЬНО</span></a><nav aria-label="Навігація"><a href="/">SEO-аудит</a><a href="/geo" class="active" aria-current="page">Готовність до GEO</a><a href="/audits">Історія SEO</a><a href="/monitoring">Моніторинг</a></nav><span class="connection">PostgreSQL</span></header>
+<body class="legacy">
+  {{template "shell" "geo"}}
   <main>
     <div id="notice" role="alert" hidden></div>
     <section id="geo-home">
-      <div class="section-heading"><div><p class="eyebrow">КОНТЕНТ І ЗАПИТИ</p><h1>Готовність до GEO</h1></div><span class="badge success">Без зовнішніх API</span></div>
+      <div class="section-heading"><div><p class="eyebrow">КОНТЕНТ І ЗАПИТИ</p><h1>AI-видимість</h1></div><span class="badge success">Без зовнішніх API</span></div>
       <form id="geo-form">
         <div class="geo-form-grid">
-          <label>Завершений SEO-аудит<input id="source-run" list="source-list" required placeholder="Ідентифікатор аудиту" autocomplete="off"><datalist id="source-list"></datalist></label>
+          <label>Завершений SEO-аудит<select id="source-run" required></select></label>
           <label>Домен<input id="domain" required maxlength="253" placeholder="example.com" autocomplete="off"></label>
           <label>Бренд <span class="muted">(необов'язково)</span><input id="brand" maxlength="120" autocomplete="organization"></label>
         </div>

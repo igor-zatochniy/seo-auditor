@@ -12,16 +12,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Перевірка має три стани. «Недостатньо даних» не дає назвати сайт справним
-// лише тому, що аудит не дійшов до потрібних сторінок або не збирав цих даних.
+// Перевірка має чотири стани. «Без проблем на перевірених сторінках» і «Недостатньо
+// даних» не дають назвати сайт справним: у першому випадку обхід був неповним,
+// у другому потрібних даних не було зовсім.
 const (
 	checkFailed       = "failed"
 	checkPassed       = "passed"
+	checkPartial      = "partial"
 	checkInsufficient = "insufficient"
 )
 
 var checkStateLabels = []struct{ Key, Label string }{
-	{checkFailed, "Є проблеми"}, {checkPassed, "Пройдено"}, {checkInsufficient, "Недостатньо даних"},
+	{checkFailed, "Є проблеми"}, {checkPassed, "Пройдено"}, {checkPartial, "Без проблем на перевірених сторінках"}, {checkInsufficient, "Недостатньо даних"},
 }
 
 // checkNeed — набір даних, без яких перевірка не може бути пройденою. Нульове
@@ -177,7 +179,7 @@ func describeCheck(ctx context.Context, q reportQuerier, id string, issue auditI
 			check.Detail = check.Summary
 		}
 	case issue.needs&ownScope == 0 && facts.Coverage != nil && facts.Coverage.Partial:
-		check.State = checkInsufficient
+		check.State = checkPartial
 		check.Detail = "На перевірених сторінках проблеми немає, але сайт перевірено не повністю"
 		if len(facts.Coverage.Reasons) > 0 {
 			check.Detail += ": " + strings.Join(facts.Coverage.Reasons, "; ")

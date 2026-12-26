@@ -116,7 +116,7 @@ func canonicalOtherSummary(ctx context.Context, q reportQuerier, id string) (str
 // кожну сторінку, де він трапляється.
 func resourceIssueRows(where string) issueSource {
 	return func(ctx context.Context, q reportQuerier, id string, visit func(auditIssueRow) error) error {
-		rows, err := q.Query(ctx, `SELECT COALESCE(x.sample_pages[1],0),x.safe_url,x.status_code,x.kind,x.error,x.anchor,x.pages,
+		rows, err := q.Query(ctx, `SELECT COALESCE(x.sample_pages[1],0),x.safe_url,x.status_code,x.kind,x.error,x.anchor,x.pages,x.sample_pages,
 			ARRAY(SELECT n.safe_url FROM unnest(x.sample_pages[1:3]) WITH ORDINALITY s(id,position) JOIN audit_site_nodes n ON n.run_id=x.run_id AND n.target_id=s.id ORDER BY s.position)
 			FROM audit_resources x WHERE x.run_id=$1 AND (`+where+`) ORDER BY x.pages DESC,x.safe_url`, id)
 		if err != nil {
@@ -129,9 +129,10 @@ func resourceIssueRows(where string) issueSource {
 			var kind, reason, anchor string
 			var pages int
 			var samples []string
-			if err = rows.Scan(&row.TargetID, &row.URL, &code, &kind, &reason, &anchor, &pages, &samples); err != nil {
+			if err = rows.Scan(&row.TargetID, &row.URL, &code, &kind, &reason, &anchor, &pages, &row.Pages, &samples); err != nil {
 				return err
 			}
+			row.Reach = pages
 			if code != nil {
 				row.HTTP = strconv.Itoa(*code)
 			}
@@ -171,7 +172,7 @@ const brokenSiteVariant = `x.state='broken' AND NOT EXISTS(SELECT 1 FROM audit_s
 // перевірено за основною адресою, але посилання веде до неї через зайвий крок.
 func siteVariantRows(where string) issueSource {
 	return func(ctx context.Context, q reportQuerier, id string, visit func(auditIssueRow) error) error {
-		rows, err := q.Query(ctx, `SELECT COALESCE(x.sample_pages[1],0),x.safe_url,x.status_code,x.error,x.anchor,x.pages,s.origin,
+		rows, err := q.Query(ctx, `SELECT COALESCE(x.sample_pages[1],0),x.safe_url,x.status_code,x.error,x.anchor,x.pages,x.sample_pages,s.origin,
 			x.pages>=10 AND x.pages*2>=(SELECT COUNT(*) FROM audit_results t WHERE t.run_id=$1 AND t.scan_status='completed' AND t.status_code=200),
 			ARRAY(SELECT n.safe_url FROM unnest(x.sample_pages[1:3]) WITH ORDINALITY p(id,position) JOIN audit_site_nodes n ON n.run_id=x.run_id AND n.target_id=p.id ORDER BY p.position)
 			FROM audit_resources x JOIN audit_site_crawls s ON s.run_id=x.run_id
@@ -187,9 +188,10 @@ func siteVariantRows(where string) issueSource {
 			var pages int
 			var mostly bool
 			var samples []string
-			if err = rows.Scan(&row.TargetID, &row.URL, &code, &reason, &anchor, &pages, &origin, &mostly, &samples); err != nil {
+			if err = rows.Scan(&row.TargetID, &row.URL, &code, &reason, &anchor, &pages, &row.Pages, &origin, &mostly, &samples); err != nil {
 				return err
 			}
+			row.Reach = pages
 			if code != nil {
 				row.HTTP = strconv.Itoa(*code)
 			}
@@ -358,7 +360,7 @@ func duplicateIssueRows(ctx context.Context, q reportQuerier, id string, visit f
 		if rest := len(competing) - 1 - len(shown); rest > 0 {
 			lines = append(lines, fmt.Sprintf("Ще сторінок: %d", rest))
 		}
-		if err = visit(auditIssueRow{TargetID: competing[0], URL: urls[competing[0]], HTTP: "200", Evidence: strings.Join(lines, "\n")}); err != nil {
+		if err = visit(auditIssueRow{TargetID: competing[0], URL: urls[competing[0]], HTTP: "200", Evidence: strings.Join(lines, "\n"), Pages: competing}); err != nil {
 			return err
 		}
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"html/template"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,11 +32,7 @@ type webSchedule struct {
 }
 
 func (s *webServer) registerSchedules(mux *http.ServeMux) {
-	page := template.Must(template.ParseFS(webAssets, "web/templates/monitoring.html"))
-	mux.HandleFunc("GET /monitoring", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = page.ExecuteTemplate(w, "monitoring.html", nil)
-	})
+	mux.HandleFunc("GET /monitoring", webPage("monitoring.html"))
 	mux.HandleFunc("GET /api/schedules", s.listSchedules)
 	mux.HandleFunc("POST /api/schedules", s.createSchedule)
 	mux.HandleFunc("POST /api/schedules/{id}/update", s.updateSchedule)

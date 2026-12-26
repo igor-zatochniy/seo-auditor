@@ -30,6 +30,8 @@ type AuditManager struct {
 	deleting map[string]bool
 	execute  func(context.Context, *pgxpool.Pool, Config, bool) int
 	publish  func(context.Context, *pgxpool.Pool, Config, bool)
+	// finished дізнається про кожен завершений аудит, щоб підготувати його підсумок.
+	finished func(context.Context, string)
 }
 
 func newAuditManager(ctx context.Context, pool *pgxpool.Pool, cfg Config) *AuditManager {
@@ -119,9 +121,12 @@ func (m *AuditManager) launchLocked(cfg Config) {
 		}
 		slog.Info("Web-аудит завершився", "run_id", cfg.RunID, "exit_code", code)
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		m.active, m.cancel = "", nil
 		close(m.done)
+		m.mu.Unlock()
+		if m.finished != nil && m.root.Err() == nil {
+			m.finished(m.root, cfg.RunID)
+		}
 	}()
 }
 

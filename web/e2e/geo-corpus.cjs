@@ -1,4 +1,5 @@
 "use strict";
+const app = require("./app.cjs");
 const {chromium} = require("playwright");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -13,18 +14,15 @@ if (!base || !fixture || !token || !sourceRun || new URL(base).hostname !== "127
     const page = await context.newPage(), errors=[];
     page.on("pageerror",error=>errors.push(error.message));
     await page.goto(base);
-    await page.locator("#urls").fill(fixture+"/page?token=browser-private-value");
-    await page.locator("#submit").click();
-    await page.waitForURL(/\/audits\/[a-f0-9-]{36}$/);
-    await page.waitForFunction(()=>document.getElementById("run-status").textContent==="Завершено",{},{timeout:60000});
-    const ordinaryRun=page.url().split("/").at(-1);
+    const ordinaryRun=await app.start(page,fixture+"/page?token=browser-private-value");
+    await app.finished(page);
     const ordinaryBefore=await (await context.request.get(`${base}/api/audits/${ordinaryRun}/results`)).json();
     assert.equal(ordinaryBefore.rows.length,1);
     assert.equal(ordinaryBefore.rows[0].status_code,200);
     assert(!JSON.stringify(ordinaryBefore).includes("browser-private-value"));
     const sourceBefore=await (await context.request.get(`${base}/api/audits/${sourceRun}/results`)).json();
     await page.goto(base+"/geo");
-    await page.locator("#source-run").fill(sourceRun);
+    await page.locator("#source-run").selectOption(sourceRun);
     await page.locator("#domain").fill("example.com");
     await page.locator("#brand").fill('<img src=x onerror="window.geoCorpusXss=1">');
     await page.locator("#queries").fill("rare stripe chargeback protection");

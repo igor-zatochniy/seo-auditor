@@ -1,4 +1,5 @@
 "use strict";
+const app = require("./app.cjs");
 const { chromium } = require("playwright");
 const http = require("node:http");
 const dns = require("node:dns/promises");
@@ -35,14 +36,11 @@ if(!base || !token || new URL(base).hostname !== "127.0.0.1") throw Error("По�
     const page = await context.newPage(), errors=[];
     page.on("pageerror",error=>errors.push(error.message));
     await page.goto(base);
-    await page.locator("#urls").fill(`http://${hosts[0]}:${port}${deep}`);
-    await page.locator("#submit").click();
-    await page.waitForURL(/\/audits\/[a-f0-9-]{36}$/);
-    await page.waitForFunction(()=>document.getElementById("run-status").textContent==="Завершено",{},{timeout:120000});
-    const ownRun = page.url().split("/").at(-1);
+    const ownRun = await app.start(page,`http://${hosts[0]}:${port}${deep}`);
+    await app.finished(page,120000);
     const beforeResponse = await context.request.get(`${base}/api/audits/${ownRun}/results`), before = await beforeResponse.json();
     await page.goto(base+"/geo");
-    await page.locator("#source-run").fill(ownRun);
+    await page.locator("#source-run").selectOption(ownRun);
     await page.locator("#domain").fill(hosts[0]);
     await page.locator("#brand").fill("Власний тестовий сайт");
     await page.locator("#queries").fill("best Stripe chargeback protection");

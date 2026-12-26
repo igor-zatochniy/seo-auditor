@@ -149,7 +149,12 @@ func (s *webServer) history(w http.ResponseWriter, r *http.Request) {
 		webDBError(w, err)
 		return
 	}
-	writeWebJSON(w, 200, p)
+	runs, err := describeHistory(r.Context(), s.pool, p.Runs)
+	if err != nil {
+		webDBError(w, err)
+		return
+	}
+	writeWebJSON(w, 200, map[string]any{"runs": runs, "next": p.Next})
 }
 func (s *webServer) runInfo(w http.ResponseWriter, r *http.Request) {
 	id, ok := webRunID(w, r)

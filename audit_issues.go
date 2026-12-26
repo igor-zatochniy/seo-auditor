@@ -72,7 +72,7 @@ var issueIndexable = fmt.Sprintf(issueIndexableScope, "r")
 
 // Спершу помилки, потім необов'язкові поради.
 const jsonLDEvidence = `(SELECT string_agg(v.line,E'\n' ORDER BY v.position) FROM (SELECT CASE WHEN i.position=6 THEN 'Ще застережень: '||jsonb_array_length(r.structured_data->'issues')-5
-	 ELSE concat_ws(': ',NULLIF(concat_ws(', ',CASE WHEN r.structured_data->>'blocks'<>'1' THEN 'Блок '||(i.value->>'block') END,NULLIF(i.value->>'path','')),''),i.value->>'message') END line,i.position
+	 ELSE concat_ws(': ',NULLIF(concat_ws(', ',CASE WHEN r.structured_data->>'blocks'<>'1' THEN 'Блок '||(i.value->>'block') END,NULLIF(NULLIF(i.value->>'path',''),'$')),''),i.value->>'message') END line,i.position
 	FROM (SELECT x.value,ROW_NUMBER() OVER(ORDER BY x.value->>'severity'='notice',x.place) position
 	 FROM jsonb_array_elements(r.structured_data->'issues') WITH ORDINALITY x(value,place)) i WHERE i.position<=6) v)`
 
@@ -219,7 +219,7 @@ var auditIssues = []auditIssue{
 		Fix:   "Віддавайте основний вміст у HTML сервера: SSR, попередня генерація або статична версія.",
 		where: resultFilters["main_content_js_risk"], evidence: "'Ризик: '||(r.rendering->'main_content_dependency'->>'status')"},
 	{Key: "hreflang", Priority: issueMedium, Title: "Помилки hreflang",
-		Fix:  "Кожна мовна версія має посилатися на себе та на всі інші версії повними адресами, а вони — назад. Подробиці по кожній адресі є у вкладці hreflang.",
+		Fix:  "Кожна мовна версія має посилатися на себе та на всі інші версії повними адресами, а вони — назад. Подробиці по кожній адресі є в «Усіх даних», вкладка «Міжнародне SEO».",
 		rows: hreflangIssueRows},
 	{Key: "near_duplicates", Priority: issueMedium, Title: "Майже однаковий текст на кількох сторінках",
 		Fix:  "Допишіть кожній сторінці власний текст, об'єднайте їх через 301 або вкажіть canonical на головну версію. Меню та підвал у порівнянні не враховано.",
@@ -324,6 +324,10 @@ type auditIssueRow struct {
 	HTTP     string
 	Evidence string
 	Priority string
+	// Pages — сторінки, яких стосується рядок, якщо це не лише TargetID. Reach —
+	// скільки їх усього, коли перелік неповний.
+	Pages []int64
+	Reach int
 }
 
 func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue auditIssue, visit func(auditIssueRow) error) error {
@@ -520,7 +524,7 @@ main{max-width:1160px;margin:0 auto;padding:32px 24px 64px}h1{font-size:26px;mar
 .label{font-size:12px;font-weight:650}.critical .label{color:var(--critical)}.high .label{color:var(--high)}.medium .label{color:var(--medium)}.low .label{color:var(--low)}
 table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px;table-layout:fixed}th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}th{color:var(--muted);font-weight:600}
 td.detail{white-space:pre-wrap}col.http{width:64px}a{color:inherit}.fix{margin:8px 0 0}nav table{background:#fff;border:1px solid var(--line)}nav col.count{width:90px}nav col.priority{width:120px}
-table.checks{background:#fff;border:1px solid var(--line)}col.state{width:170px}.passed .label{color:#1d6b45}.failed .label{color:var(--critical)}.insufficient .label{color:var(--muted)}
+table.checks{background:#fff;border:1px solid var(--line)}col.state{width:170px}.passed .label{color:#1d6b45}.failed .label{color:var(--critical)}.partial .label,.insufficient .label{color:var(--muted)}
 @media(max-width:640px){main{padding:20px 14px 40px}}@media print{body{background:#fff}main{max-width:none;padding:0}.issue{break-inside:auto}}
 </style></head><body><main>
 <h1>Список SEO-проблем</h1>
@@ -540,7 +544,7 @@ table.checks{background:#fff;border:1px solid var(--line)}col.state{width:170px}
 {{if .Hidden}}<p class="muted">Показано перші {{len .Rows}} URL. Ще {{.Hidden}} — у CSV-списку проблем.</p>{{end}}</section>{{end}}
 {{else}}<p class="note">Серед перевірених сторінок проблем із цього переліку не знайдено.</p>{{end}}
 <h2 id="checks">Усі перевірки: {{len .Checks}}</h2>
-<p class="muted">{{range $i, $s := .States}}{{if $i}}; {{end}}{{$s.Label}}: {{$s.Count}}{{end}}. «Недостатньо даних» означає, що відсутність знахідок ще не доводить відсутність проблеми.</p>
+<p class="muted">{{range $i, $s := .States}}{{if $i}}; {{end}}{{$s.Label}}: {{$s.Count}}{{end}}. Два останні стани означають, що відсутність знахідок ще не доводить відсутність проблеми на всьому сайті.</p>
 <table class="checks"><colgroup><col><col class="state"><col></colgroup><thead><tr><th>Перевірка</th><th>Стан</th><th>Пояснення</th></tr></thead><tbody>
 {{range .Checks}}<tr class="{{.State}}"><td>{{.Title}}</td><td><span class="label">{{.StateLabel}}</span></td><td>{{.Detail}}</td></tr>{{end}}</tbody></table>
 <p class="muted">Пріоритети — робочий порядок, а не оцінка Google. Перед змінами перевірте намір для noindex, canonical і robots.txt: частина таких налаштувань може бути свідомою. Створено {{.Generated}}.</p>

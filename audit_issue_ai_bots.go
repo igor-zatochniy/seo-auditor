@@ -119,7 +119,7 @@ func aiSearchBlockedRows(ctx context.Context, q reportQuerier, id string, visit 
 			}
 			lines = append(lines, "Розділи: "+strings.Join(shorten(sections), "; "))
 		}
-		if err = visit(auditIssueRow{URL: block.RobotsURL, Evidence: strings.Join(lines, "\n")}); err != nil {
+		if err = visit(auditIssueRow{URL: block.RobotsURL, Evidence: strings.Join(lines, "\n"), Reach: block.Pages}); err != nil {
 			return err
 		}
 	}

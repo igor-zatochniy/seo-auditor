@@ -1,13 +1,11 @@
 <!doctype html>
 <html lang="uk">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SEO Auditor</title>
-  <link rel="stylesheet" href="/static/app.css">
+  {{template "head"}}
+  <title>Аудит · SEO Auditor</title>
   <link rel="stylesheet" href="/static/international.css">
   <link rel="stylesheet" href="/static/duplicates.css">
-	<link rel="stylesheet" href="/static/crawl-extensions.css">
+  <link rel="stylesheet" href="/static/crawl-extensions.css">
   <link rel="stylesheet" href="/static/bots.css">
   <link rel="stylesheet" href="/static/crawl-diagnostics.css">
   <script src="/static/crawl-diagnostics.js" defer></script>
@@ -21,44 +19,21 @@
   <script src="/static/international.js" defer></script>
   <script src="/static/duplicates.js" defer></script>
   <script src="/static/resources.js" defer></script>
-	<script src="/static/crux.js" defer></script>
-	<script src="/static/routes.js" defer></script>
+  <script src="/static/crux.js" defer></script>
+  <script src="/static/routes.js" defer></script>
   <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/audit.css">
+  <script src="/static/plan.js" defer></script>
+  <script src="/static/audit.js" defer></script>
   <script src="/static/dialogs.js" defer></script>
 </head>
-<body>
-  <header class="app-header"><a class="brand" href="/">SEO Auditor<span class="local-label">ЛОКАЛЬНО</span></a><nav aria-label="Навігація"><a href="/" id="new-nav">SEO-аудит</a><a href="/geo">Готовність до GEO</a><a href="/audits" id="history-nav">Історія</a><a href="/monitoring">Моніторинг</a><a href="/bots">Журнали ботів</a></nav><span class="connection" id="connection">PostgreSQL</span></header>
+<body class="audit">
+  {{template "shell" "sites"}}
   <main>
-    <div id="notice" role="alert" hidden></div>
-    <section id="home" hidden>
-      <div class="section-heading"><div><p class="eyebrow">РОБОЧИЙ ПРОСТІР</p><h1>Новий аудит</h1></div><span class="muted" id="limit-label"></span></div>
-      <form id="audit-form">
-        <fieldset class="crawl-mode"><legend>Режим аудиту</legend><label><input type="radio" name="mode" value="list" checked> Список URL</label><label><input type="radio" name="mode" value="site"> Site Crawl</label></fieldset>
-        <fieldset class="crawl-mode"><legend>Швидкість</legend><label title="До 16 одночасних запитів. Темп підлаштовується під сайт"><input type="radio" name="speed" value="max" checked> Максимальна</label><label title="Невелике постійне навантаження з меж у файлі .env"><input type="radio" name="speed" value="careful"> Обережна, для слабких сайтів</label></fieldset>
-		<label class="checkbox-label"><input type="checkbox" id="render-javascript" disabled> JavaScript, лабораторні LCP/CLS та доступність для AI-агентів <span class="muted" id="render-availability"></span></label>
-        <div id="list-input">
-        <label for="urls">URL сторінок</label>
-        <textarea id="urls" rows="8" spellcheck="false" placeholder="https://example.com/&#10;https://example.com/about" required></textarea>
-        </div>
-        <div id="site-input" hidden>
-          <label for="root-url">Стартовий URL</label><input id="root-url" type="url" placeholder="https://example.com/" maxlength="2048" disabled>
-          <div class="crawl-options"><label for="max-pages">Ліміт сторінок<input id="max-pages" type="number" min="1" max="20000" value="100" required disabled></label><label for="max-depth">Глибина обходу<input id="max-depth" type="number" min="0" max="100" value="10" required disabled></label><label class="checkbox-label"><input id="use-sitemaps" type="checkbox" checked disabled> Пошук через sitemap</label><label class="checkbox-label"><input id="skip-variants" type="checkbox" checked aria-describedby="variants-hint" disabled> Пропускати однотипні сторінки з параметрами</label><label class="checkbox-label"><input id="check-resources" type="checkbox" checked aria-describedby="resources-hint" disabled> Перевіряти картинки, файли та зовнішні посилання</label></div>
-          <p class="field-hint" id="variants-hint">Сортування й фільтри обходяться останніми: спершу 20 сторінок кожного виду, а якщо вони закриті від індексації, решта пропускається.</p>
-          <p class="field-hint" id="resources-hint">Посилання на інші сайти перевіряються під час обходу сторінок, файли та сайти на тому самому сервері — після нього, до 3 хвилин. Без цієї перевірки аудит завершиться швидше.</p>
-          <label for="exclude">Не сканувати адреси, що містять</label><input id="exclude" type="text" maxlength="2000" spellcheck="false" placeholder="/ru/, /filter/, ?" aria-describedby="exclude-hint" disabled>
-          <p class="field-hint" id="exclude-hint">Через кому, до 20 фрагментів. Наприклад, <code>/ru/</code> прибирає іншу мовну версію, <code>?</code> — адреси з параметрами. Менше сторінок — швидший аудит.</p>
-		  <label class="checkbox-label"><input id="discover-rendered" type="checkbox" disabled> Обхід DOM-посилань</label>
-        </div>
-        <div class="input-footer"><div class="input-counts"><span>URL <strong id="url-count">0</strong></span><span>Повтори <strong id="duplicate-count">0</strong></span><span>Некоректні <strong id="invalid-count">0</strong></span></div><div class="actions"><button type="button" id="clear">Очистити</button><button class="primary" id="submit" type="submit">Запустити аудит <span aria-hidden="true">→</span></button></div></div>
-      </form>
-      <details class="advanced"><summary>Параметри перевірки</summary><dl><dt>Title</dt><dd>&lt;200 px Too Short · ≤580 px Recommended · 581–600 px Borderline · >600 px High truncation risk</dd><dt>Description</dt><dd>≤680 px Safe desktop/mobile · 681–920 px Safe desktop / May truncate mobile · >920 px May truncate desktop / Likely truncate mobile</dd><dt>Модель</dt><dd>Liberation Sans 20 px / 14 px. Оцінка SERP, не гарантія відображення пошуковиком.</dd></dl></details>
-    </section>
-    <section id="report" hidden>
-      <div class="section-heading"><div><p class="eyebrow" id="run-reference"></p><h1>Звіт аудиту <span id="run-status" class="badge"></span></h1><p class="muted" id="run-time"></p></div><div class="actions"><button id="cancel" class="danger" hidden>Зупинити аудит</button><button id="resume" class="primary" hidden>Відновити аудит</button><a id="issues-html-export" class="button primary" download>Список проблем ↓</a><a id="issues-csv-export" class="button" download>Проблеми CSV ↓</a><a id="html-export" class="button" download title="Повний звіт з усіма метриками">HTML ↓</a><a id="csv-export" class="button" download title="Усі метрики всіх сторінок">CSV ↓</a><button id="delete" type="button" class="danger" hidden>Видалити аудит</button></div></div>
-      <div id="run-notice" class="run-notice" role="status" hidden><p id="run-notice-text"></p><button id="continue-redirect" class="primary" type="button" hidden>Продовжити з кінцевої адреси</button></div>
+    <div id="audit"></div>
+    <section id="data" class="data" aria-label="Усі дані" hidden>
+      <div id="notice" role="alert" hidden></div>
       <div class="summary" id="summary"></div>
-      <div class="progress-line"><progress id="run-progress" max="100" value="0" aria-label="Прогрес аудиту"></progress><strong id="percentage">0%</strong></div>
-      <p class="run-estimate" id="run-estimate" role="status" hidden></p>
       <div class="target-states" id="target-states"></div>
       <div class="view-tabs" role="tablist"><button role="tab" id="tab-overview" aria-selected="true" aria-controls="overview">Огляд</button><button role="tab" id="tab-pages" aria-selected="false" aria-controls="pages">Сторінки</button><button role="tab" id="tab-graph" aria-selected="false" aria-controls="graph" hidden>Граф посилань</button><button role="tab" id="tab-international" aria-selected="false" aria-controls="international">Міжнародне SEO</button><button role="tab" id="tab-duplicates" aria-selected="false" aria-controls="duplicates">Дублі контенту</button><button role="tab" id="tab-resources" aria-selected="false" aria-controls="resources" hidden>Файли й зовнішні посилання</button><button role="tab" id="tab-routes" aria-selected="false" aria-controls="routes">URL-маршрути</button><button role="tab" id="tab-coverage" aria-selected="false" aria-controls="coverage" hidden>Повнота обходу</button><button role="tab" id="tab-facets" aria-selected="false" aria-controls="facets" hidden>Фільтри URL</button><button role="tab" id="tab-rules" aria-selected="false" aria-controls="rules">Власні правила</button></div>
       <section id="landing" role="tabpanel" aria-labelledby="tab-landing" hidden>
@@ -151,12 +126,9 @@
         <div class="pagination"><span id="graph-page" class="muted"></span><div class="actions"><button id="graph-previous" aria-label="Попередні посилання" title="Попередні посилання">←</button><button id="graph-next" aria-label="Наступні посилання" title="Наступні посилання">→</button></div></div>
       </section>
     </section>
-    <section id="history-section"><div class="band-heading"><h2 id="history-title">Останні аудити</h2><button id="history-refresh" title="Оновити історію" aria-label="Оновити історію">↻</button></div><div id="history-list" class="history-list"></div><div class="pagination"><button id="history-next" hidden>Попередні аудити →</button></div></section>
-    <footer>SEO Auditor <span>PostgreSQL · локальний аудит</span></footer>
   </main>
   <dialog id="landing-history-dialog"><div class="dialog-heading"><h2 id="landing-history-title">Історія посадкових сторінок</h2><button data-close="landing-history-dialog" title="Закрити" aria-label="Закрити">×</button></div><p id="landing-history-status" role="status"></p><div class="table-wrap"><table><thead><tr><th>Дата</th><th>URL / ідентичність</th><th>Покази / частка</th><th>Кліки</th><th>Середня позиція</th></tr></thead><tbody id="landing-history-rows"></tbody></table></div><div class="pagination"><button id="landing-history-prev" title="Попередні спостереження" aria-label="Попередні спостереження">←</button><button id="landing-history-next" title="Наступні спостереження" aria-label="Наступні спостереження">→</button></div></dialog>
   <dialog id="details-dialog"><div class="dialog-heading"><h2>Деталі сторінки</h2><button data-close="details-dialog" aria-label="Закрити" title="Закрити">×</button></div><p id="detail-url" class="detail-url"></p><div id="detail-content"></div></dialog>
-  <dialog id="delete-dialog" aria-labelledby="delete-title"><div class="dialog-heading"><h2 id="delete-title">Видалити аудит?</h2><button data-close="delete-dialog" aria-label="Закрити" title="Закрити">×</button></div><p id="delete-summary"></p><p id="delete-details" class="muted" aria-live="polite"></p><p id="delete-status" class="danger" role="alert"></p><div class="actions"><button data-close="delete-dialog" type="button">Не видаляти</button><button id="delete-confirm" type="button" class="danger-action" disabled>Видалити назавжди</button></div></dialog>
   <dialog id="columns-dialog"><div class="dialog-heading"><h2>Колонки</h2><button data-close="columns-dialog" aria-label="Закрити" title="Закрити">×</button></div><div id="column-options"></div><button id="reset-columns">Відновити типові</button></dialog>
   <dialog id="duplicates-dialog"><div class="dialog-heading"><h2>Сторінки групи</h2><button data-close="duplicates-dialog" aria-label="Закрити" title="Закрити">×</button></div><p id="duplicates-member-status" role="status"></p><div class="table-wrap"><table><thead><tr><th>URL / мова / слова</th><th>Title / H1</th><th>Canonical</th></tr></thead><tbody id="duplicates-member-rows"></tbody></table></div><div class="pagination"><button id="duplicates-member-previous" title="Попередні сторінки" aria-label="Попередні сторінки">←</button><button id="duplicates-member-next" title="Наступні сторінки" aria-label="Наступні сторінки">→</button></div></dialog>
   <dialog id="types-edit-dialog"><div class="dialog-heading"><h2>Уточнити тип сторінки</h2><button data-close="types-edit-dialog" title="Закрити" aria-label="Закрити">×</button></div><p id="types-edit-url"></p><form id="types-edit-form"><label>Тип<select id="types-edit-value"></select></label><label>Підстава<input id="types-edit-reason" required maxlength="500"></label><button type="submit">Зберегти уточнення</button></form><p id="types-edit-status" role="status"></p></dialog>

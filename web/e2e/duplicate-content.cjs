@@ -1,4 +1,5 @@
 "use strict";
+const app = require("./app.cjs");
 const { chromium } = require("playwright");
 const http = require("node:http");
 const assert = require("node:assert/strict");
@@ -26,14 +27,11 @@ if (!base || !token || new URL(base).hostname !== "127.0.0.1") throw Error("По
     await page.goto(base);
     const urls = Array.from({length:31},(_,i)=>`${fixture}/page/${i+1}?token=duplicate-private-${i}`);
     urls.push(`${fixture}/product/1`,`${fixture}/product/2`);
-    await page.locator("#urls").fill(urls.join("\n"));
-    await page.locator("#submit").click();
-    await page.waitForURL(/\/audits\/[a-f0-9-]{36}$/);
-    await page.waitForFunction(()=>document.getElementById("run-status").textContent==="Завершено",{},{timeout:120000});
-    const run=page.url().split("/").at(-1);
+    const run=await app.start(page,urls.join("\n"));
+    await app.finished(page,120000);
     const before = await context.request.get(`${base}/api/audits/${run}/results`), snapshot=await before.json();
     assert.equal(snapshot.rows.length,33);
-    await page.locator("#tab-duplicates").click();
+    await app.openData(page,"duplicates");
     await page.waitForFunction(()=>document.querySelectorAll("#duplicates-rows tr").length===2);
     assert((await page.locator("#duplicates-summary").textContent()).includes("33"));
     assert((await page.locator("#duplicates-rows").textContent()).includes("Товарний варіант"));

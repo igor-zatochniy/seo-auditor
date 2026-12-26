@@ -1,14 +1,13 @@
 <!doctype html>
 <html lang="uk">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Журнали ботів · SEO Auditor</title>
-  <link rel="stylesheet" href="/static/app.css"><link rel="stylesheet" href="/static/monitoring.css">
+  {{template "head"}}
+  <title>Журнали ботів · SEO Auditor</title><link rel="stylesheet" href="/static/monitoring.css">
   <link rel="stylesheet" href="/static/bots.css">
   <script src="/static/bots.js" defer></script>
 </head>
-<body>
-  <header class="app-header"><a class="brand" href="/">SEO Auditor<span class="local-label">ЛОКАЛЬНО</span></a><nav aria-label="Навігація"><a href="/">SEO-аудит</a><a href="/geo">Готовність до GEO</a><a href="/monitoring">Моніторинг</a><a href="/bots" class="active" aria-current="page">Журнали ботів</a></nav><span class="connection">PostgreSQL</span></header>
+<body class="legacy">
+  {{template "shell" "bots"}}
   <main>
     <div id="notice" role="alert" hidden></div>
     <section><div class="section-heading"><h1>Відвідування ботів</h1><button id="refresh-networks" title="Оновити офіційні IP-діапазони">↻ Оновити IP-діапазони</button></div><div id="network-status" class="target-states"></div></section>

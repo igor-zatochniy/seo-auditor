@@ -13,6 +13,7 @@
   const notice = message => { $("notice").textContent = message; $("notice").hidden = !message; };
   const date = value => value ? new Date(value).toLocaleString("uk-UA") : "—";
   async function api(path, body, token) {
+    if(globalThis.seo)await globalThis.seo.ready;
     const headers = {"X-SEO-Auditor-Request":"1"};
     if(body !== undefined) headers["Content-Type"] = "application/json";
     if(token) headers.Authorization = "Bearer " + token;
@@ -198,8 +199,9 @@
       try { await window.seoImpactAnalytics.init({api,el,reportID,notice}); } catch(error) { notice(error.message); }
     } else {
       const sources=await api("/api/geo/sources");
-      for(const source of sources){const option=el("option",date(source.started_at)+" · "+source.total+" URL");option.value=source.id;$("source-list").append(option);}
-      if(sources.length)$("source-run").value=sources[0].id;$("no-sources").hidden=Boolean(sources.length);
+      for(const source of sources){const option=el("option",`${source.label}, ${date(source.started_at)}, URL: ${source.total}`);option.value=source.id;option.dataset.site=source.label;$("source-run").append(option);}
+      const domain=$("domain"),fit=()=>{const site=$("source-run").selectedOptions[0]?.dataset.site||"";if(!domain.value||domain.value===domain.dataset.auto)domain.value=domain.dataset.auto=/^[^/\s]+\.[^/\s]+$/.test(site)?site:"";};
+      $("source-run").onchange=fit;fit();$("no-sources").hidden=Boolean(sources.length);
     }
     try { await window.seoStrategy.init({api,el,reportID,rows,notice}); } catch(error) { notice(error.message); }
     try { await window.seoOpportunities.init({api,el,reportID,rows,notice,refreshRows:async()=>{

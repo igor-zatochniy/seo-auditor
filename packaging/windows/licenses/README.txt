@@ -22,3 +22,5 @@ msvcp140.dll, vcruntime140.dll і vcruntime140_1.dll — Microsoft Visual C++ Ru
 Код gettext: https://www.gnu.org/software/gettext/
 
 Ліцензії бібліотек Go, з яких зібрано саму програму, лежать у теці go.
+
+Шрифти IBM Plex — SIL Open Font License 1.1, IBM Plex.txt

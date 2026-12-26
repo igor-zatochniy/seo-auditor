@@ -1,4 +1,5 @@
 "use strict";
+const app = require("./app.cjs");
 const assert = require("node:assert/strict"), http = require("node:http"), fs = require("node:fs/promises"), path = require("node:path"), { chromium } = require("playwright");
 const base = process.env.AUDITOR_BASE_URL || "http://127.0.0.1:8107", token = process.env.AUDITOR_ACCESS_TOKEN;
 const out = process.env.AUDITOR_ARTIFACT_DIR || path.join(process.cwd(), "search-insights-artifacts");
@@ -20,11 +21,11 @@ const fixture = http.createServer((req, res) => {
     const data = await r.json(); if (!r.ok()) throw Error(r.status() + " " + JSON.stringify(data)); return data;
   };
   try {
-    await page.goto(base + "/#access_token=" + encodeURIComponent(token)); await page.locator("#home").waitFor({ state: "visible" });
+    await page.goto(base + "/#access_token=" + encodeURIComponent(token)); await page.locator("#audit-form").first().waitFor();
     const run = await api("/api/audits", { urls: origin + "/\n" + origin + "/products/a\n" + origin + "/products/b?token=fixture-private-search" });
     for (let n = 0; ; n++) { const p = await api(`/api/audits/${run.id}/progress`); if (p.run.status !== "running") { assert.equal(p.run.status, "completed"); break; } if (n > 100) throw Error("SEO timeout"); await new Promise(r => setTimeout(r, 250)); }
     await page.goto(base + "/audits/" + run.id);
-    await page.locator("#tab-landing").click(); await page.waitForFunction(() => document.querySelector("#search-origin").options.length > 0);
+    await app.openData(page, "landing"); await page.waitForFunction(() => document.querySelector("#search-origin").options.length > 0);
     const query = "chargeback <img src=x onerror=window.__searchXSS=1>";
     const csv = `Date,Query,Page,Country,Device,Impressions,Clicks,Position\n2026-10-01,${query},${origin}/products/a,USA,desktop,100,10,2\n2026-10-01,${query},${origin}/products/b?token=fixture-private-search,USA,desktop,20,1,4\n2026-10-02,${query},${origin}/products/a,USA,desktop,10,1,5\n2026-10-02,${query},${origin}/products/b?token=fixture-private-search,USA,desktop,110,5,3\n`;
     await page.locator("#search-file").setInputFiles({ name: "gsc-history.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
