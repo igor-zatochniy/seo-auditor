@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"net/http"
 	"net/netip"
@@ -21,11 +20,7 @@ import (
 )
 
 func (s *webServer) registerBotAnalytics(mux *http.ServeMux) {
-	page := template.Must(template.ParseFS(webAssets, "web/templates/bots.html"))
-	mux.HandleFunc("GET /bots", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = page.ExecuteTemplate(w, "bots.html", nil)
-	})
+	mux.HandleFunc("GET /bots", webPage("bots.html"))
 	mux.HandleFunc("GET /api/bots/networks", s.botNetworks)
 	mux.HandleFunc("POST /api/bots/networks/refresh", s.refreshBotNetworks)
 	mux.HandleFunc("POST /api/bots/imports", s.importBotLogs)

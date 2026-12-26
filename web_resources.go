@@ -110,7 +110,7 @@ func (s *webServer) resources(w http.ResponseWriter, r *http.Request) {
 
 func loadResourcePage(ctx context.Context, pool *pgxpool.Pool, id, where string, cursor resourceCursor) ([]resourceRow, string, error) {
 	rows, err := pool.Query(ctx, `SELECT x.fingerprint,x.safe_url,x.kind,x.internal,x.state,x.status_code,x.content_type,x.content_length,x.error,x.anchor,x.pages,
-		ARRAY(SELECT n.safe_url FROM unnest(x.sample_pages) WITH ORDINALITY s(id,position) JOIN audit_site_nodes n ON n.run_id=x.run_id AND n.target_id=s.id ORDER BY s.position)
+		ARRAY(SELECT n.safe_url FROM unnest(x.sample_pages[1:5]) WITH ORDINALITY s(id,position) JOIN audit_site_nodes n ON n.run_id=x.run_id AND n.target_id=s.id ORDER BY s.position)
 		FROM audit_resources x WHERE x.run_id=$1 AND (x.pages<$2 OR x.pages=$2 AND x.fingerprint>$3) AND (`+where+`)
 		ORDER BY x.pages DESC,x.fingerprint LIMIT $4`, id, cursor.Pages, cursor.Fingerprint, resourcePageSize+1)
 	if err != nil {

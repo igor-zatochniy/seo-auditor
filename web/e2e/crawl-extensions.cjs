@@ -1,4 +1,5 @@
 "use strict";
+const app = require("./app.cjs");
 const assert=require("node:assert/strict"),http=require("node:http"),fs=require("node:fs/promises"),path=require("node:path"),{chromium}=require("playwright");
 const base=process.env.AUDITOR_BASE_URL||"http://localhost:8099",token=process.env.AUDITOR_ACCESS_TOKEN,artifacts=process.env.AUDITOR_ARTIFACT_DIR||path.join(process.cwd(),"crawl-extension-artifacts");
 const address=new URL(base);if(!token||address.protocol!=="http:"||!["localhost","127.0.0.1"].includes(address.hostname)||address.port==="8081")throw Error("Потрібен ізольований стенд, не 8081");
@@ -16,10 +17,9 @@ async function main(){
  page.on("pageerror",e=>errors.push(e.message));
  try{
   await page.goto(base+"/#access_token="+encodeURIComponent(token));await page.locator("#audit-form").waitFor();
-  await page.locator('[name="mode"][value="site"]').check();assert.equal(await page.locator("#discover-rendered").isDisabled(),true);
-  await page.locator("#root-url").fill(`http://127.0.0.1:${fixture.address().port}/`);await page.locator("#use-sitemaps").uncheck();await page.locator("#max-pages").fill("10");await page.locator("#submit").click();await page.waitForURL(/\/audits\/[a-f0-9-]{36}$/i);
-  const run=new URL(page.url()).pathname.split("/").at(-1);for(let i=0;i<80;i++){const status=await page.evaluate(async id=>(await(await fetch("/api/audits/"+id)).json()).status,run);if(status!=="running")break;await page.waitForTimeout(250);}
-  await page.locator("#tab-routes").click();await page.locator("#routes-rows tr").nth(1).waitFor();assert.match(await page.locator("#routes-rows").innerText(),/Цикл/);assert.match(await page.locator("#routes-rows").innerText(),/HTTP 4xx\/5xx/);await page.screenshot({path:path.join(artifacts,"url-routes-desktop.png"),fullPage:true});
+  assert.equal(await page.locator("#discover-rendered").isVisible(),false);
+  const run=await app.start(page,`http://127.0.0.1:${fixture.address().port}/`,{site:true,pages:10,sitemaps:false});for(let i=0;i<80;i++){const status=await page.evaluate(async id=>(await(await fetch("/api/audits/"+id)).json()).status,run);if(status!=="running")break;await page.waitForTimeout(250);}
+  await app.openData(page,"routes");await page.locator("#routes-rows tr").nth(1).waitFor();assert.match(await page.locator("#routes-rows").innerText(),/Цикл/);assert.match(await page.locator("#routes-rows").innerText(),/HTTP 4xx\/5xx/);await page.screenshot({path:path.join(artifacts,"url-routes-desktop.png"),fullPage:true});
   await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);await page.screenshot({path:path.join(artifacts,"url-routes-mobile.png"),fullPage:true});await page.setViewportSize({width:1440,height:1000});
   await page.locator("#tab-pages").click();await page.locator("#results-table tbody tr").first().click();await page.locator(".field-performance").waitFor();await page.waitForTimeout(500);assert.match(await page.locator(".field-performance").innerText(),/CrUX не налаштовано/);assert.equal(await page.locator(".field-performance button").isDisabled(),true);assert.equal(await page.evaluate(()=>window.__xss),undefined);await page.keyboard.press("Escape");
   let posts=0;

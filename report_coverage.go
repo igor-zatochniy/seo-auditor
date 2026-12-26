@@ -46,6 +46,7 @@ type reportCoverage struct {
 	SkippedVariants  int64   `json:"skipped_variants"`
 	SitemapState     string  `json:"sitemap_state"`
 	Partial          bool    `json:"partial"`
+	PageLimit        bool    `json:"page_limit"`
 	GraphPartial     bool    `json:"graph_partial"`
 	Warning          string  `json:"warning"`
 	// Reasons коротко пояснює, чого саме бракує в неповному обході.
@@ -101,7 +102,7 @@ func loadReportCoverage(ctx context.Context, q reportQuerier, id string) (*repor
 		return nil, err
 	}
 	c.Root, c.Warning = redactURL(c.Root), redactText(c.Warning)
-	c.Partial = c.GraphPartial || legacy
+	c.Partial, c.PageLimit = c.GraphPartial || legacy, pageLimit
 	for _, reason := range []struct {
 		found bool
 		text  string
@@ -112,7 +113,8 @@ func loadReportCoverage(ctx context.Context, q reportQuerier, id string) (*repor
 		{unvisited > 0, fmt.Sprintf("ще не перевірено сторінок: %d", unvisited)},
 		{c.Unanswered > 0, fmt.Sprintf("сторінок, які сайт не показав (немає відповіді, заборона доступу або помилка сервера): %d", c.Unanswered)},
 		{c.Excluded > 0, fmt.Sprintf("за вашими винятками пропущено адрес: %d", c.Excluded)},
-		{c.SitemapState == "partial" || c.SitemapState == "pending", "sitemap прочитано не повністю"},
+		// Коли адрес вистачає на весь ліміт, решту sitemap свідомо не читаємо: причина та сама.
+		{(c.SitemapState == "partial" || c.SitemapState == "pending") && !pageLimit, "sitemap прочитано не повністю"},
 		{truncated > 0, fmt.Sprintf("сторінок, де враховано не всі посилання: %d", truncated)},
 		{legacy, "не всі знайдені адреси збережено"},
 	} {

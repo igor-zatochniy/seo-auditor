@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  {{template "head"}}
+  <title>SEO Auditor</title>
+  <link rel="stylesheet" href="/static/home.css">
+  <script src="/static/plan.js" defer></script>
+  <script src="/static/home.js" defer></script>
+</head>
+<body class="home">
+  {{template "shell" "sites"}}
+  <main>
+    <section id="start" class="start" hidden>
+      <header>{{template "brand"}}<span>Без реєстрації. Аудити лишаються на вашому комп’ютері</span></header>
+      <div class="start-body">
+        <div>
+          <h1>Дізнайтеся, що виправити на сайті першим</h1>
+          <p>Програма обійде сторінки, знайде помилки й порахує, скільки балів дасть кожна правка.</p>
+          <div data-audit-form></div>
+        </div>
+        <div class="demo" id="demo"></div>
+      </div>
+    </section>
+    <div id="home" class="home-body" hidden>
+      <section data-audit-form aria-label="Новий аудит"></section>
+      <section id="active" class="active-audit" aria-label="Аудит триває" hidden></section>
+      <section id="resume-section" hidden><h1>Продовжити з того самого місця</h1><div id="current" class="current"></div></section>
+      <section id="sites-section" hidden><h2 class="big">Інші сайти</h2><div id="sites" class="sites"></div><button type="button" class="quiet" id="sites-more" hidden></button></section>
+      <section><h2 class="big">Дізнатися більше про сайт</h2>
+      <div class="learn">
+        <a href="/geo"><svg aria-hidden="true" viewBox="0 0 260 96"><rect x="10" y="14" width="150" height="30" rx="15" fill="#3a3842"/><rect x="26" y="26" width="112" height="6" rx="3" fill="#c4c0cc"/><rect x="58" y="54" width="192" height="34" rx="12" fill="#a9d3ff"/><rect x="74" y="64" width="96" height="5" rx="2.5" fill="#10202f"/><rect x="74" y="74" width="60" height="5" rx="2.5" fill="#10202f"/><rect x="194" y="62" width="42" height="18" rx="6" fill="#ff7a6b"/></svg><strong>Чи готовий сайт до AI-відповідей</strong><span>Доступ для GPTBot, ClaudeBot та інших, відповіді на ваші запити</span></a>
+        <a href="/monitoring"><svg aria-hidden="true" viewBox="0 0 260 96"><path d="M10 40 H92 L104 40 L116 76 L128 40 H250" fill="none" stroke="#a9d3ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="116" cy="76" r="10" fill="#ff7a6b"/><circle cx="30" cy="40" r="6" fill="#f1eff4"/><circle cx="68" cy="40" r="6" fill="#f1eff4"/><circle cx="164" cy="40" r="6" fill="#f1eff4"/><circle cx="206" cy="40" r="6" fill="#f1eff4"/></svg><strong>Що зламалося, поки вас не було</strong><span>Аудит за розкладом і сповіщення про нові помилки</span></a>
+        <a href="/bots"><svg aria-hidden="true" viewBox="0 0 260 96"><rect x="10" y="58" width="13" height="30" rx="3" fill="#8d8799"/><rect x="30" y="42" width="13" height="46" rx="3" fill="#8d8799"/><rect x="50" y="50" width="13" height="38" rx="3" fill="#edcd8f"/><rect x="70" y="28" width="13" height="60" rx="3" fill="#a9d3ff"/><rect x="90" y="36" width="13" height="52" rx="3" fill="#8d8799"/><rect x="110" y="16" width="13" height="72" rx="3" fill="#a9d3ff"/><rect x="130" y="48" width="13" height="40" rx="3" fill="#edcd8f"/><rect x="150" y="24" width="13" height="64" rx="3" fill="#a9d3ff"/><rect x="170" y="10" width="13" height="78" rx="3" fill="#a9d3ff"/><rect x="190" y="32" width="13" height="56" rx="3" fill="#8d8799"/><rect x="210" y="18" width="13" height="70" rx="3" fill="#a9d3ff"/><rect x="230" y="40" width="13" height="48" rx="3" fill="#edcd8f"/></svg><strong>Хто з ботів заходить на сайт</strong><span>Візити Google та OpenAI з журналів сервера</span></a>
+        <a href="/geo"><svg aria-hidden="true" viewBox="0 0 260 96"><rect x="10" y="12" width="240" height="14" rx="7" fill="#3a3842"/><rect x="10" y="12" width="204" height="14" rx="7" fill="#a9d3ff"/><rect x="10" y="40" width="240" height="14" rx="7" fill="#3a3842"/><rect x="10" y="40" width="150" height="14" rx="7" fill="#8d8799"/><rect x="10" y="68" width="240" height="14" rx="7" fill="#3a3842"/><rect x="10" y="68" width="112" height="14" rx="7" fill="#8d8799"/></svg><strong>Чим відрізняються конкуренти</strong><span>Порівняння з 2–5 сайтами у вашій ніші</span></a>
+      </div></section>
+    </div>
+  </main>
+</body>
+</html>

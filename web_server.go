@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,6 +37,7 @@ type webServer struct {
 	queries       chan struct{}
 	submissions   chan struct{}
 	sitemapQueue  sitemapQueueCache
+	overviewBuild sync.Mutex
 }
 
 // serveAuditor працює, доки не скасують ctx. Якщо порт уже відкрила програма, його віддає listen.
@@ -49,6 +51,7 @@ func serveAuditor(ctx context.Context, pool *pgxpool.Pool, cfg Config, listen fu
 	}
 	manager := newAuditManager(ctx, pool, cfg)
 	app := &webServer{pool: pool, cfg: cfg, web: wc, manager: manager, queries: make(chan struct{}, 3), submissions: make(chan struct{}, 1)}
+	manager.finished = app.afterAudit
 	server := &http.Server{Addr: wc.Addr, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: max(cfg.ReportExportTimeout, geoOperationTimeout, aiFetchDiagnosticTimeout(cfg)) + 5*time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	if listen == nil {
@@ -63,6 +66,7 @@ func serveAuditor(ctx context.Context, pool *pgxpool.Pool, cfg Config, listen fu
 	go func() { done <- server.Serve(listener) }()
 	schedulerDone := make(chan struct{})
 	go func() { defer close(schedulerDone); app.runScheduler(ctx) }()
+	go app.fillOverviews(ctx)
 	slog.Info("SEO Auditor web запущено", "address", wc.Addr)
 	select {
 	case <-ctx.Done():
@@ -97,22 +101,19 @@ func (s *webServer) handler() http.Handler {
 	s.registerAuditRules(mux)
 	s.registerSearchInsights(mux)
 	s.registerPageTypes(mux)
+	s.registerPlan(mux)
 	mux.HandleFunc("GET /api/audits/{id}/cdn-diagnostics", s.cdnDiagnostics)
 	assets, _ := fs.Sub(webAssets, "web/static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(assets))))
-	page := template.Must(template.ParseFS(webAssets, "web/templates/index.html"))
-	pageHandler := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = page.ExecuteTemplate(w, "index.html", nil)
-	}
-	mux.HandleFunc("GET /{$}", pageHandler)
-	mux.HandleFunc("GET /audits", pageHandler)
+	home, audit := webPage("home.html"), webPage("audit.html")
+	mux.HandleFunc("GET /{$}", home)
+	mux.HandleFunc("GET /audits", webPage("history.html"))
 	mux.HandleFunc("GET /audits/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !runIDPattern.MatchString(r.PathValue("id")) {
 			writeWebError(w, 404, "not_found", "Аудит не знайдено")
 			return
 		}
-		pageHandler(w, r)
+		audit(w, r)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeWebJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /readyz", s.ready)
@@ -150,6 +151,15 @@ func (s *webServer) handler() http.Handler {
 		writeWebError(w, 404, "not_found", "Endpoint не знайдено")
 	})
 	return s.secure(mux)
+}
+
+// webPage збирає сторінку зі спільною оболонкою: меню й пошук однакові всюди.
+func webPage(name string) http.HandlerFunc {
+	page := template.Must(template.ParseFS(webAssets, "web/templates/shell.html", "web/templates/"+name))
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = page.ExecuteTemplate(w, name, nil)
+	}
 }
 
 func validLocalHost(authority string) bool {
@@ -204,8 +214,8 @@ func (s *webServer) secure(next http.Handler) http.Handler {
 			if strings.Contains(r.URL.Path, "/coverage") || strings.HasSuffix(r.URL.Path, "/facets") || strings.Contains(r.URL.Path, "/rules") || strings.HasSuffix(r.URL.Path, "/structure") || strings.Contains(r.URL.Path, "/landing-") || strings.Contains(r.URL.Path, "/search-imports") || strings.Contains(r.URL.Path, "/page-type") || strings.HasSuffix(r.URL.Path, "/cdn-diagnostics") {
 				timeout = 30 * time.Second
 			}
-			// Перевірки читають той самий звіт, що й експорт списку проблем.
-			if strings.Contains(r.URL.Path, "/export/") || strings.HasSuffix(r.URL.Path, "/checks") {
+			// Перевірки й підсумок читають той самий звіт, що й експорт списку проблем.
+			if strings.Contains(r.URL.Path, "/export/") || strings.HasSuffix(r.URL.Path, "/checks") || strings.HasSuffix(r.URL.Path, "/overview") || strings.HasSuffix(r.URL.Path, "/compare") {
 				timeout = s.cfg.ReportExportTimeout
 			}
 			// Bulk CSV imports are independent of audit terminal finalization.

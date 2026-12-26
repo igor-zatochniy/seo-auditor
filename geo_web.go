@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -179,8 +178,10 @@ func (s *webServer) geoSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *webServer) geoSources(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.pool.Query(r.Context(), `SELECT id::text,status,total_urls,started_at FROM audit_runs
-		WHERE status IN ('completed','completed_with_errors') ORDER BY started_at DESC,id LIMIT 100`)
+	rows, err := s.pool.Query(r.Context(), `SELECT r.id::text,r.status,r.total_urls,r.started_at,
+		COALESCE((SELECT origin FROM audit_site_crawls s WHERE s.run_id=r.id),(SELECT x.safe_url FROM audit_results x WHERE x.run_id=r.id ORDER BY x.target_id LIMIT 1),'')
+		FROM audit_runs r WHERE r.status IN ('completed','completed_with_errors') AND NOT EXISTS(SELECT 1 FROM audit_rechecks c WHERE c.run_id=r.id)
+		ORDER BY r.started_at DESC,r.id LIMIT 100`)
 	if err != nil {
 		webDBError(w, err)
 		return
@@ -191,14 +192,16 @@ func (s *webServer) geoSources(w http.ResponseWriter, r *http.Request) {
 		Status    string    `json:"status"`
 		Total     int       `json:"total"`
 		StartedAt time.Time `json:"started_at"`
+		Label     string    `json:"label"`
 	}
 	list := []source{}
 	for rows.Next() {
 		var item source
-		if err = rows.Scan(&item.ID, &item.Status, &item.Total, &item.StartedAt); err != nil {
+		if err = rows.Scan(&item.ID, &item.Status, &item.Total, &item.StartedAt, &item.Label); err != nil {
 			webDBError(w, err)
 			return
 		}
+		item.Label = siteLabel(redactURL(item.Label))
 		list = append(list, item)
 	}
 	if err = rows.Err(); err != nil {
@@ -461,11 +464,7 @@ func geoRuleLabel(value string) string {
 
 func (s *webServer) registerGEO(mux *http.ServeMux) {
 	s.registerAIDiscoverability(mux)
-	page := template.Must(template.ParseFS(webAssets, "web/templates/geo.html"))
-	handler := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = page.Execute(w, nil)
-	}
+	handler := webPage("geo.html")
 	mux.HandleFunc("GET /geo", handler)
 	mux.HandleFunc("GET /geo/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := webRunID(w, r); ok {

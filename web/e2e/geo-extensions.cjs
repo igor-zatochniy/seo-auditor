@@ -1,4 +1,5 @@
 "use strict";
+const app = require("./app.cjs");
 const {chromium}=require("playwright");
 const assert=require("node:assert/strict");
 const fs=require("node:fs/promises");
@@ -12,9 +13,9 @@ if(!base||new URL(base).hostname!=="127.0.0.1")throw Error("Потрібен і�
   page.on("pageerror",e=>errors.push(e.message));
   const sourceBefore=await(await context.request.get(`${base}/api/audits/${source}/results`)).json();
   await page.goto(base);assert.equal(await page.locator("#max-pages").getAttribute("max"),"20000");
-  await page.locator("#urls").fill(fixture+"/page");await page.locator("#submit").click();await page.waitForURL(/\/audits\/[a-f0-9-]{36}$/);await page.waitForFunction(()=>document.getElementById("run-status").textContent==="Завершено",{},{timeout:60000});
-  const ordinary=page.url().split("/").at(-1),ordinaryBefore=await(await context.request.get(`${base}/api/audits/${ordinary}/results`)).json();
-  await page.goto(base+"/geo");await page.locator("#source-run").fill(source);await page.locator("#domain").fill("example.com");await page.locator("#brand").fill("Merchanto");await page.locator("#queries").fill("Stripe protección pagos");await page.locator("#semantic-matching").check();await page.locator("#analyze").click();await page.waitForURL(/\/geo\/[a-f0-9-]{36}$/);
+  const ordinary=await app.start(page,fixture+"/page");await app.finished(page);
+  const ordinaryBefore=await(await context.request.get(`${base}/api/audits/${ordinary}/results`)).json();
+  await page.goto(base+"/geo");await page.locator("#source-run").selectOption(source);await page.locator("#domain").fill("example.com");await page.locator("#brand").fill("Merchanto");await page.locator("#queries").fill("Stripe protección pagos");await page.locator("#semantic-matching").check();await page.locator("#analyze").click();await page.waitForURL(/\/geo\/[a-f0-9-]{36}$/);
   const report=page.url().split("/").at(-1);await page.locator("#geo-table tbody tr").first().click();await page.locator("#geo-details").waitFor({state:"visible"});
   assert.match(await page.locator("#detail-analysis").textContent(),/Багатомовне словникове/);
   await page.locator("#answer-text").fill('Merchanto helps. <img src=x onerror="window.answerXss=1"> https://example.com/report?token=browser-answer-secret');await page.locator("#answer-sources").fill("https://other.example/article");await page.locator("#answer-preview").click();await page.locator("#answer-review").waitFor({state:"visible"});assert(await page.locator("#answer-save").isDisabled());

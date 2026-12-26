@@ -18,7 +18,7 @@ const (
 	maxResourceLookups     = 200000
 	resourceFlushPages     = 200
 	resourceFlushRecords   = 2000
-	resourceSamplePages    = 5
+	resourceSamplePages    = 200 // карта сайту показує сторінки, де стоїть файл
 	externalFlushEvery     = 2 * time.Second
 	resourcesStateDisabled = "disabled"
 	resourcesStatePending  = "pending"

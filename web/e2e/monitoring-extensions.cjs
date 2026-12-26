@@ -1,4 +1,5 @@
 "use strict";
+const app = require("./app.cjs");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const fs = require("node:fs/promises");
@@ -34,12 +35,9 @@ async function main(){
   try{
     await page.goto(base+"/#access_token="+encodeURIComponent(token));
     await page.locator("#audit-form").waitFor({state:"visible"});
-    await page.locator("#urls").fill(fixtureURL);
-    await page.locator("#submit").click();
-    await page.waitForURL(/\/audits\/[a-f0-9-]{36}$/i);
-    const firstID=new URL(page.url()).pathname.split("/").at(-1);
+    const firstID=await app.start(page,fixtureURL);
     assert.equal((await waitRun(firstID)).status,"completed");
-    await page.locator("#tab-pages").click();
+    await app.openData(page,"pages");
     await page.waitForTimeout(1500);
     await page.locator("#results-table tbody tr").first().click();
     await page.locator(".structured-report").waitFor();

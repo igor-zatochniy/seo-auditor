@@ -1,0 +1,20 @@
+{{define "head"}}<meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/fonts.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/shell.css">
+  <script src="/static/core.js" defer></script>
+  <script src="/static/commands.js" defer></script>{{end}}
+{{define "brand"}}<a class="brand" href="/"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24"><rect x="1" y="1" width="10" height="10" rx="3" fill="#a9d3ff"/><rect x="13" y="1" width="10" height="10" rx="3" fill="#edcd8f"/><rect x="1" y="13" width="10" height="10" rx="3" fill="#a9d3ff"/><rect x="13" y="13" width="10" height="10" rx="3" fill="#ff7a6b"/></svg><span>SEO Auditor</span></a>{{end}}
+{{define "shell"}}<aside class="side">
+    {{template "brand"}}
+    <button type="button" class="find" data-commands><svg class="icon" aria-hidden="true" viewBox="0 0 18 18"><path d="M8 13 A5 5 0 1 0 8 3 A5 5 0 0 0 8 13 M11.6 11.6 L16 16"/></svg><span>Знайти</span><kbd>Ctrl K</kbd></button>
+    <nav aria-label="Головне меню">
+      <a href="/"{{if eq . "sites"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" viewBox="0 0 18 18"><path d="M3 3 H8 V8 H3 Z M10 3 H15 V8 H10 Z M3 10 H8 V15 H3 Z M10 10 H15 V15 H10 Z"/></svg>Сайти</a>
+      <a href="/monitoring"{{if eq . "monitoring"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" viewBox="0 0 18 18"><path d="M2 9 H5 L7 4 L11 14 L13 9 H16"/></svg>Моніторинг</a>
+      <a href="/geo"{{if eq . "geo"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" viewBox="0 0 18 18"><path d="M9 2 L10.8 7.2 L16 9 L10.8 10.8 L9 16 L7.2 10.8 L2 9 L7.2 7.2 Z"/></svg>AI-видимість</a>
+      <a href="/bots"{{if eq . "bots"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" viewBox="0 0 18 18"><path d="M4 6 H14 V14 H4 Z M9 6 V3 M7 10 H7.01 M11 10 H11.01"/></svg>Журнали ботів</a>
+      <a href="/audits"{{if eq . "history"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" viewBox="0 0 18 18"><path d="M9 16 A7 7 0 1 0 9 2 A7 7 0 0 0 9 16 M9 5 V9 L12 11"/></svg>Історія</a>
+    </nav>
+  </aside>{{end}}

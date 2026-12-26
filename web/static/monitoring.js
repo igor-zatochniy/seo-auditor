@@ -9,7 +9,7 @@
 	kinds.repeated_failure="Підтверджена повторна помилка";
   let editID="",requestID="",signature="",renderAvailable=false,items=[],cursorStack=[""],next="",selectedRun="",loading=false,timer,changeGeneration=0;
   const message=(id,text)=>{$(id).textContent=text;$(id).hidden=!text;};
-  async function api(path,body,token){const headers={"X-SEO-Auditor-Request":"1"};if(body!==undefined)headers["Content-Type"]="application/json";if(token)headers.Authorization="Bearer "+token;
+  async function api(path,body,token){if(globalThis.seo)await globalThis.seo.ready;const headers={"X-SEO-Auditor-Request":"1"};if(body!==undefined)headers["Content-Type"]="application/json";if(token)headers.Authorization="Bearer "+token;
     const response=await fetch(path,{method:body===undefined?"GET":"POST",headers,credentials:"same-origin",body:body===undefined?undefined:JSON.stringify(body)});
     const data=await response.json();if(!response.ok)throw Error(data.error?.message||"Запит не виконано");return data;}
   const safe=fn=>async(...args)=>{try{message("notice","");await fn(...args);}catch(e){message("notice",e.message);}};

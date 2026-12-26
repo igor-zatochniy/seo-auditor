@@ -252,7 +252,7 @@ func trafficLossSummary(ctx context.Context, q reportQuerier, id string) (string
 func (t trafficTotals) missing() string {
 	switch {
 	case t.pages == 0:
-		return "Завантажте CSV «Сторінки» з Google Search Console на вкладці «Повнота обходу»: без кліків цю перевірку виконати неможливо."
+		return "Завантажте CSV «Сторінки» з Google Search Console на вкладці «Повнота обходу» в «Усіх даних». Без кліків цю перевірку виконати неможливо."
 	case t.unverified > 0:
 		return fmt.Sprintf("Сторінок із кліками, яких цей аудит не відкривав: %d. Повторіть аудит сайту: програма перевірить їх сама.", t.unverified)
 	}

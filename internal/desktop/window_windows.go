@@ -154,7 +154,7 @@ func (w *window) create() error {
 		return handle
 	}
 	cursor, _, _ := loadCursor.Call(0, 32512)             // IDC_ARROW
-	background, _, _ := createSolidBrush.Call(0x00F9F8F6) // #f6f8f9, як у застосунку
+	background, _, _ := createSolidBrush.Call(0x00201B1C) // #1c1b20, як у застосунку
 	class := windowClassEx{Procedure: windows.NewCallback(windowProcedure), Instance: uintptr(instance), Icon: icon(11), SmallIcon: icon(49),
 		Cursor: cursor, Background: background, ClassName: name}
 	class.Size = uint32(unsafe.Sizeof(class))
@@ -227,7 +227,7 @@ func (w *window) embed() {
 	}
 	w.view.Embed(w.handle)
 	w.embedded = true
-	w.view.SetBackgroundColour(0xF6, 0xF8, 0xF9, 0xFF)
+	w.view.SetBackgroundColour(0x1C, 0x1B, 0x20, 0xFF)
 	if controller := w.view.GetController().GetICoreWebView2Controller3(); controller != nil {
 		// Без цього після перенесення на монітор з іншим масштабом сторінка лишилася б дрібною.
 		_ = controller.PutShouldDetectMonitorScaleChanges(true)

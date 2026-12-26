@@ -6,7 +6,7 @@
   const logStatus={unknown:"Невідомо",not_available:"Немає журналу",key_mismatch:"Несумісний ключ",no_matching_events:"Подій URL немає"};
   let selected="",cursors=[0],next=0,requestID="",lastPayload="",generation=0;
   const notice=text=>{$("notice").textContent=text;$("notice").hidden=!text;};
-  async function api(path,body,token){const headers={"X-SEO-Auditor-Request":"1"};if(body!==undefined)headers["Content-Type"]="application/json";if(token)headers.Authorization="Bearer "+token;const res=await fetch(path,{method:body===undefined?"GET":"POST",headers,credentials:"same-origin",body:body===undefined?undefined:JSON.stringify(body)});const data=await res.json();if(!res.ok)throw Error(data.error?.message||"Запит не виконано");return data;}
+  async function api(path,body,token){if(globalThis.seo)await globalThis.seo.ready;const headers={"X-SEO-Auditor-Request":"1"};if(body!==undefined)headers["Content-Type"]="application/json";if(token)headers.Authorization="Bearer "+token;const res=await fetch(path,{method:body===undefined?"GET":"POST",headers,credentials:"same-origin",body:body===undefined?undefined:JSON.stringify(body)});const data=await res.json();if(!res.ok)throw Error(data.error?.message||"Запит не виконано");return data;}
   const safe=fn=>async(...args)=>{try{notice("");await fn(...args);}catch(e){notice(e.message);}};
   const date=v=>new Date(v).toLocaleString("uk-UA");
   async function networks(){const items=await api("/api/bots/networks");const box=$("network-status");box.replaceChildren();for(const item of items)box.append(el("span",`${item.label}: ${item.fresh ? item.count+" діапазонів" : "потрібне оновлення"}`,"badge "+(item.fresh?"success":"warning")));}

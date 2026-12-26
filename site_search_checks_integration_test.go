@@ -925,9 +925,9 @@ func TestOneMissedPageDoesNotSpoilTheAudit(t *testing.T) {
 	}
 	closed := `<a href="/closed">x</a>`
 	audit(110, 200, closed).state(t, "title_missing", checkPassed, "Не перевірено сторінок: 1 із 112, сайт їх не показав")
-	audit(20, 200, closed).state(t, "title_missing", checkInsufficient, "сторінок, які сайт не показав")
+	audit(20, 200, closed).state(t, "title_missing", checkPartial, "сторінок, які сайт не показав")
 	audit(110, 110, "").state(t, "title_missing", checkPassed, "Не перевірено сторінок: 1 із 111, спрацював ліміт аудиту")
-	audit(110, 100, "").state(t, "title_missing", checkInsufficient, "спрацював ліміт сторінок (100)")
+	audit(110, 100, "").state(t, "title_missing", checkPartial, "спрацював ліміт сторінок (100)")
 }
 
 // WordPress друкує в посиланнях і sitemap %d2%b3, а в canonical — %D2%B3. На uislab.com через це
