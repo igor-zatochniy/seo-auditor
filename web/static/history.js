@@ -9,7 +9,7 @@
     const label = run.label || (run.mode === "site" ? "Сайт" : "Список адрес"), score = run.score;
     const stopped = run.status === "canceled" && run.resumable;
     const remove = h("button", {type: "button", class: "quiet", disabled: run.status === "running" && !run.resumable, "aria-label": `Видалити аудит ${label} від ${at(run.started_at)}`, onclick: guard(() => confirmDelete({...run, label}, load.bind(null, true)))}, "Видалити");
-    return h("div", {class: "site"}, h("a", {href: "/audits/" + run.id}, h("strong", {class: "score"}, score == null ? "—" : String(score < 100 ? Math.min(99, Math.round(score)) : 100)), h("span", {class: "site-name"}, h("b", null, label), h("small", null, `${at(run.started_at)}, ${run.recheck ? "повторна перевірка, " : ""}${count(run.total, "адреса", "адреси", "адрес")}`)), h("span", {class: "site-plan"}, stopped ? "Зупинено, можна продовжити" : STATUS[run.status] || run.status)), remove);
+    return h("div", {class: "site"}, h("a", {href: "/audits/" + run.id}, h("strong", {class: "score"}, score == null ? "—" : String(window.seoPlan.whole(score))), h("span", {class: "site-name"}, h("b", null, label), h("small", null, `${at(run.started_at)}, ${run.recheck ? "повторна перевірка, " : ""}${count(run.total, "адреса", "адреси", "адрес")}`)), h("span", {class: "site-plan"}, stopped ? "Зупинено, можна продовжити" : STATUS[run.status] || run.status)), remove);
   }
   async function load(reset) {
     if (reset) next = "";

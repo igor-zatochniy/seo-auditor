@@ -40,7 +40,6 @@ var (
 	showWindow               = user32.NewProc("ShowWindow")
 	systemParametersInfo     = user32.NewProc("SystemParametersInfoW")
 	translateMessage         = user32.NewProc("TranslateMessage")
-	createSolidBrush         = windows.NewLazySystemDLL("gdi32.dll").NewProc("CreateSolidBrush")
 )
 
 const (
@@ -50,6 +49,7 @@ const (
 	wmSetFocus      = 0x0007
 	wmClose         = 0x0010
 	wmEndSession    = 0x0016
+	wmSettingChange = 0x001A
 	wmGetMinMaxInfo = 0x0024
 	wmTimer         = 0x0113
 	wmDPIChanged    = 0x02E0
@@ -111,6 +111,7 @@ type window struct {
 	failure  error
 	tasks    chan func() // те, що інші потоки просять зробити в потоці вікна
 	saved    string      // останній збережений файл
+	look     theme
 }
 
 // theWindow потрібне віконній процедурі: Windows викликає її без контексту.
@@ -153,10 +154,9 @@ func (w *window) create() error {
 		handle, _, _ := loadImage.Call(uintptr(instance), 1, 1, size, size, 0) // перша іконка програми, IMAGE_ICON
 		return handle
 	}
-	cursor, _, _ := loadCursor.Call(0, 32512)             // IDC_ARROW
-	background, _, _ := createSolidBrush.Call(0x00201B1C) // #1c1b20, як у застосунку
+	cursor, _, _ := loadCursor.Call(0, 32512) // IDC_ARROW
 	class := windowClassEx{Procedure: windows.NewCallback(windowProcedure), Instance: uintptr(instance), Icon: icon(11), SmallIcon: icon(49),
-		Cursor: cursor, Background: background, ClassName: name}
+		Cursor: cursor, ClassName: name}
 	class.Size = uint32(unsafe.Sizeof(class))
 	if atom, _, err := registerClassEx.Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
 		return err
@@ -167,6 +167,7 @@ func (w *window) create() error {
 		return err
 	}
 	w.handle = handle
+	w.dress(systemTheme())
 	w.place()
 	_, _, _ = setForegroundWindow.Call(handle)
 	_, _, _ = setTimer.Call(handle, 1, tickMilliseconds, 0)
@@ -227,7 +228,7 @@ func (w *window) embed() {
 	}
 	w.view.Embed(w.handle)
 	w.embedded = true
-	w.view.SetBackgroundColour(0x1C, 0x1B, 0x20, 0xFF)
+	w.dress(w.look)
 	if controller := w.view.GetController().GetICoreWebView2Controller3(); controller != nil {
 		// Без цього після перенесення на монітор з іншим масштабом сторінка лишилася б дрібною.
 		_ = controller.PutShouldDetectMonitorScaleChanges(true)
@@ -286,6 +287,11 @@ func (w *window) receive(kind, wParam, lParam uintptr) bool {
 		if w.embedded {
 			w.view.Focus()
 		}
+	case wmSettingChange:
+		if look := systemTheme(); look != w.look {
+			w.dress(look)
+		}
+		return false
 	case wmGetMinMaxInfo:
 		// Четверта точка структури MINMAXINFO — найменший розмір вікна.
 		limits := *(**[5][2]int32)(unsafe.Pointer(&lParam))

@@ -2,7 +2,6 @@
 // Розрахунки плану без доступу до сторінки: прогноз оцінки, набори правок, карта, тексти завдань.
 (() => {
   const RANK = {critical: 0, high: 1, medium: 2, low: 3};
-  const LEVEL = {critical: "Критична", high: "Висока", medium: "Середня", low: "Низька"};
 
   const num = value => Number(value).toLocaleString("uk-UA");
   const plural = (n, one, few, many) => { const last = n % 10, tens = n % 100; return `${num(n)} ${last === 1 && tens !== 11 ? one : last >= 2 && last <= 4 && (tens < 12 || tens > 14) ? few : many}`; };
@@ -25,22 +24,103 @@
     return "+" + (Math.round(points * 10) / 10).toLocaleString("uk-UA");
   }
 
-  function presets(issues) {
-    const real = issues.filter(issue => !issue.review);
-    const ids = list => list.map(issue => issue.id);
-    const quick = real.filter(issue => issue.once && issue.priority !== "low"), main = real.filter(issue => issue.main);
-    return [
-      {id: "quick", ids: ids(quick), label: plural(quick.length, "швидка", "швидкі", "швидких")},
-      {id: "main", ids: ids(main), label: plural(main.length, "головна", "головні", "головних")},
-      {id: "all", ids: ids(real), label: real.length === 1 ? "Одна правка" : `Усі ${num(real.length)}`},
-    ].filter((preset, i, all) => preset.ids.length && all.findIndex(other => other.ids.length === preset.ids.length && other.ids.every(id => preset.ids.includes(id))) === i);
+  const lower = text => text.charAt(0).toLocaleLowerCase("uk") + text.slice(1);
+  const total = items => items.reduce((sum, item) => sum + item.points, 0);
+  const serious = item => item.priority === "critical" || item.priority === "high";
+  const ACTIVE = new Set(["todo", "fixed", "left", "unverified"]);
+
+  // merge зводить рівні однієї перевірки в одну правку: виконавцеві байдуже, що звіт рахує їх окремо.
+  // ids — усі знахідки, які вона закриває: саме їх бере в роботу план.
+  function merge(issues) {
+    const items = new Map();
+    for (const issue of issues) {
+      const id = issue.key + (issue.review ? "-review" : ""), same = items.get(id);
+      if (!same) { items.set(id, {...issue, id, ids: [issue.id]}); continue; }
+      const [first, second] = RANK[issue.priority] < RANK[same.priority] ? [issue, same] : [same, issue];
+      const targets = [...new Set([...(first.targets || []), ...(second.targets || [])])];
+      items.set(id, {...first, id, ids: [...same.ids, issue.id], count: first.count + second.count, points: first.points + second.points, share: Math.min(1, first.share + second.share), targets,
+        pages: targets.length ? Math.max(targets.length, first.pages, second.pages) : first.pages + second.pages, rows: [...(first.rows || []), ...(second.rows || [])].slice(0, 50),
+        once: first.once || second.once, local: first.local && second.local, site: first.site || second.site});
+    }
+    return [...items.values()].sort((a, b) => b.points - a.points);
   }
 
-  function meta(issue) {
-    if (issue.once === "setting") return "Одне налаштування сервера або сайту";
-    if (issue.once === "template") return `Схоже на одну правку в шаблоні, ${pageWord(issue.pages)}`;
-    const where = issue.pages > 0 ? pageWord(issue.pages) : plural(issue.count, "адреса", "адреси", "адрес");
-    return `${LEVEL[issue.priority]} важливість, ${where}`;
+  // Зниклі сторінки видно в кількох перевірках, але причина одна, тому й правка одна.
+  function goneItem(gone, owners) {
+    const n = gone.count, one = n === 1, codes = [...new Set(gone.rows.map(row => row.http).filter(Boolean))].join(", "), from = gone.linked && gone.sitemap ? "посилання і sitemap.xml" : gone.linked ? "посилання на сайті" : gone.sitemap ? "sitemap.xml" : "Google";
+    const seen = [gone.sitemap && `${one ? "Вона є" : "Вони є"} в sitemap`, gone.linked && `на ${one ? "неї" : "них"} ведуть посилання`].filter(Boolean).join(", і ");
+    return {id: "gone", key: "gone", ids: owners.flatMap(item => item.ids), priority: "high", title: "Сторінки перестали відкриватися", act: `Повернути ${plural(n, "сторінку", "сторінки", "сторінок")} або поставити 301`,
+      why: `Минулого разу ${one ? "вона відкривалася, а тепер відповідає" : "вони відкривалися, а тепер відповідають"} ${codes || "помилкою"}.${seen ? ` ${seen.charAt(0).toUpperCase()}${seen.slice(1)}.` : ""}`,
+      fix: "Якщо сторінка зникла випадково, поверніть її. Якщо назавжди, поставте редирект 301 на найближчу за змістом, а стару адресу приберіть із посилань і sitemap.", want: "HTTP 200 або 301 на сторінку про те саме", who: "dev",
+      count: n, pages: n, points: total(owners), share: 0, fresh: n, rows: gone.rows, targets: gone.rows.map(row => row.page).filter(Boolean),
+      route: {now: [{text: from}, {text: gone.rows[0]?.url || "", code: gone.rows[0]?.http, bad: true}], want: [{text: from}, {text: gone.rows[0]?.url || "", code: "200"}]}};
+  }
+
+  const isActive = (item, plan) => item.ids.some(id => ACTIVE.has(plan.get(id)?.state));
+  // board складає план: групи правок у тому порядку, в якому їх варто робити.
+  // plan — рішення людини щодо знахідок, since — що змінилося від попереднього аудиту.
+  function board({issues, plan = new Map(), since = null, started = ""}) {
+    const items = merge(issues), gone = since?.gone, groups = {fresh: [], hot: [], best: [], spot: [], small: [], review: [], off: []};
+    for (const item of items) item.fresh = item.ids.reduce((sum, id) => sum + (since?.fresh?.[id] || 0), 0);
+    const lost = item => Boolean(gone) && item.ids.some(id => gone.issues.includes(id));
+    // «Не критично» діє й далі, доки серед відкладеного не з'явиться нове.
+    const dismissed = item => {
+      const said = item.ids.map(id => plan.get(id)).filter(entry => entry?.state === "ignored");
+      return said.length > 0 && !((item.fresh || lost(item)) && said.every(entry => Date.parse(entry.changed_at) < Date.parse(started)));
+    };
+    const soft = [], owners = [];
+    let working = [];
+    for (const item of items) {
+      if (isActive(item, plan)) working.push(item);
+      else if (dismissed(item)) groups.off.push(item);
+      else if (item.review) groups.review.push(item);
+      else if (lost(item)) owners.push(item);
+      else if (item.fresh) groups.fresh.push(item);
+      else if (!serious(item)) soft.push(item);
+      else (item.count >= 10 || item.pages >= 10 || item.points >= 2 ? groups.hot : groups.spot).push(item);
+    }
+    // Зниклі сторінки лишаються однією правкою і в плані, і в роботі.
+    const taken = working.filter(lost), one = owners.length ? goneItem(gone, owners) : taken.length ? goneItem(gone, taken) : null;
+    if (owners.length) groups.fresh.unshift(one);
+    else if (one) working = [one, ...working.filter(item => !taken.includes(item))];
+    // Покращення разом дають 90% решти балів, далі починаються дрібниці.
+    let gained = 0;
+    for (const item of soft) {
+      if (gained < total(soft) * 0.9 && item.points >= 0.1) { groups.best.push(item); gained += item.points; }
+      else groups.small.push(item);
+    }
+    return {items: one ? [...items, one] : items, working, groups};
+  }
+  // З чого варто почати: нове, а якщо його немає, усе, крім дрібниць.
+  const starters = groups => (groups.fresh.length ? groups.fresh : [...groups.hot, ...groups.best, ...groups.spot]).map(item => item.id);
+  const order = groups => [...groups.fresh, ...groups.hot, ...groups.best, ...groups.spot, ...groups.small];
+
+  // Головне речення над планом і пояснення під ним. working — прогноз для правок, які вже в роботі.
+  function headline({now, working = null, after, picked, groups, since, date = "", partial = false}) {
+    const from = working ?? now, more = working == null ? "" : "Ще ";
+    const free = order(groups), n = picked.length, rise = now == null ? 0 : whole(after) - whole(from);
+    const verb = (one, many) => n % 10 === 1 && n % 100 !== 11 ? one : many;
+    const promise = !n ? "Виберіть, що виправите" : rise > 0 ? `${more}${fixes(n)} ${verb("підніме", "піднімуть")} оцінку з ${whole(from)} до ${whole(after)}` : `${more}${fixes(n)} ${verb("додасть", "додадуть")} менше бала`;
+    if (!free.length) return {title: "", about: ""};
+    if (groups.fresh.length) {
+      const closed = since.closed ? ` Закрито ${plural(since.closed, "зауваження", "зауваження", "зауважень")}.` : "", about = `Порівняно з аудитом ${date}.${closed}`;
+      const gone = groups.fresh.find(item => item.id === "gone");
+      if (gone) return {title: `${pageWord(gone.count)} ${gone.count % 10 === 1 && gone.count % 100 !== 11 ? "перестала" : "перестали"} відкриватися`, about};
+      const one = groups.fresh[0];
+      return {title: groups.fresh.length === 1 ? `Нове: ${lower(one.title)}` : `Нових проблем: ${num(groups.fresh.length)}`, about};
+    }
+    // Про сайт, перевірений частково, такого не скажеш.
+    if (now >= 90 && !partial && !groups.hot.length && !free.some(item => item.points >= 3)) return {title: "Сайт у порядку", about: n ? promise + "." : ""};
+    const share = Math.round(100 * total(picked) / Math.max(0.01, total(free))), rest = free.length > n;
+    return {title: promise, about: !n ? "Програма одразу покаже нову оцінку." : !rest ? "Це всі знайдені проблеми." : `Це ${share}% можливих балів.${groups.small.length && starters(groups).every(id => picked.some(item => item.id === id)) ? " Решта дрібниці." : ""}`};
+  }
+
+  // Де саме правка: одне місце для всього сайту чи сторінки.
+  function where(item) {
+    if (item.id !== "gone" && item.fresh && item.fresh < item.count) return `нових ${num(item.fresh)} із ${num(item.count)}`;
+    if (item.once === "template") return `${pageWord(item.pages)}, шаблон`;
+    if (item.once === "setting") return "одна правка";
+    return item.pages > 0 ? pageWord(item.pages) : plural(item.count, "адреса", "адреси", "адрес");
   }
 
   // Карта: на невеликому сайті квадрат — сторінка, на великому — кілька сусідніх сторінок розділу.
@@ -84,6 +164,7 @@
       const found = firstLine(issue);
       if (found) lines.push(`Зараз: ${found}`);
       lines.push(`Має бути: ${issue.want}`);
+      if (issue.snippet?.template) lines.push(`Однаковий кінець:\n${issue.snippet.tails.map(tail => `- ${tail.text} (${pageWord(tail.pages)})`).join("\n")}`);
       if (notes[issue.id]) lines.push(`Нотатка: ${notes[issue.id]}`);
       const rows = [...new Set((issue.rows || []).map(row => row.url).filter(Boolean))];
       if (issue.once === "setting" && rows.length <= 1) return lines.join("\n");
@@ -94,7 +175,7 @@
     return `${heading || "Правки для сайту"} ${label}\n\n${blocks.join("\n\n")}\n`;
   }
   // Для битих адрес найкоротший доказ — сама адреса та її відповідь.
-  const BY_ADDRESS = new Set(["http_5xx", "http_4xx", "broken_links", "broken_resources", "broken_external", "traffic_loss"]);
+  const BY_ADDRESS = new Set(["gone", "http_5xx", "http_4xx", "broken_links", "broken_resources", "broken_external", "traffic_loss"]);
   const WITH_ADDRESS = new Set(["sitemap_errors", "redirect_chain"]);
   function path(url) {
     try { const parsed = new URL(url); return decodeURI(parsed.pathname) + parsed.search; } catch { return url || ""; }
@@ -102,11 +183,12 @@
   function firstLine(issue) {
     const row = (issue.rows || [])[0];
     if (issue.now) return issue.now;
+    if (issue.key === "security_headers") return "Немає " + issue.rows.map(row => /^Немає (.+?) —/.exec(row.found)?.[1]).filter(Boolean).join(", ");
     if (!row) return "";
     if (BY_ADDRESS.has(issue.key) && row.url) return `${issue.key === "broken_external" ? row.url : path(row.url)} → ${row.http || "не відповідає"}`;
     if (issue.key === "host_variants" && row.url) return row.http ? `${row.url} → ${row.http}` : `${row.url}: ${((row.found || "").split("\n")[1] || "не відповідає").trim()}`;
     const line = (row.found || "").split("\n")[0].trim();
-    if (WITH_ADDRESS.has(issue.key) && row.url && line) return `${path(row.url)}: ${line.charAt(0).toLocaleLowerCase("uk")}${line.slice(1)}`;
+    if (WITH_ADDRESS.has(issue.key) && row.url && line) return `${path(row.url)}: ${lower(line)}`;
     return line || (row.http ? `HTTP ${row.http}` : "");
   }
 
@@ -135,7 +217,7 @@
     return {good, bad};
   }
 
-  const api = {parseAddresses, RANK, LEVEL, num, plural, fixes, fixesTaken, balls, pageWord, forecast, whole, gain, presets, meta, tiles, everywhere, worst, tileTone, task, firstLine, path, recheckScope};
+  const api = {parseAddresses, RANK, num, plural, fixes, fixesTaken, balls, pageWord, forecast, whole, lower, gain, total, merge, isActive, board, starters, order, headline, where, tiles, everywhere, worst, tileTone, task, firstLine, path, recheckScope};
   if (typeof window !== "undefined") window.seoPlan = api;
   if (typeof module !== "undefined") module.exports = api;
 })();

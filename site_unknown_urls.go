@@ -257,7 +257,7 @@ func unknownURLRows(ctx context.Context, q reportQuerier, id string, visit func(
 		if item.Section != "/" {
 			lines = append(lines, "Розділ: "+item.Section)
 		}
-		row := auditIssueRow{URL: item.URL, Priority: issueHigh}
+		row := auditIssueRow{URL: item.URL, Priority: issueHigh, Route: item.Route}
 		if len(item.Route) > 0 {
 			row.HTTP = fmt.Sprint(item.Route[0].Status)
 		}

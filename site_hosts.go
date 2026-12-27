@@ -245,7 +245,7 @@ func hostVariantRows(ctx context.Context, q reportQuerier, id string, visit func
 				row.Priority = problem.priority
 			}
 			if row.HTTP == "" && len(page.Route) > 0 {
-				row.HTTP = fmt.Sprint(page.Route[0].Status)
+				row.HTTP, row.Route = fmt.Sprint(page.Route[0].Status), page.Route
 			}
 			if !described[page.Outcome] {
 				described[page.Outcome] = true

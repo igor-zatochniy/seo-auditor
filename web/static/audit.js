@@ -7,17 +7,32 @@
   const root = document.getElementById("audit"), data = document.getElementById("data");
   const STAGES = ["plan", "work", "result", "data"];
   const PRIORITIES = ["critical", "high", "medium", "low"];
-  const state = {run: null, overview: null, plan: new Map(), checking: null, newer: null, stage: "plan", picked: new Set(), notes: {}, sel: "", tile: null, whole: false, later: false, review: false, rows: 5, compare: null, undo: null, check: null};
+  const state = {run: null, overview: null, plan: new Map(), since: null, checking: null, newer: null, stage: "plan", picked: new Set(), notes: {}, sel: "", tile: null, map: false, whole: false, open: new Set(), rows: null, compare: null, undo: null, check: null};
   const parts = {};
-  let polling;
+  let board = {items: [], working: [], groups: {}};
 
   const issues = () => state.overview.issues;
-  const issue = key => issues().find(item => item.id === key);
-  const real = () => issues().filter(item => !item.review);
-  const working = () => issues().map(item => state.plan.get(item.id)).filter(item => item && item.state !== "confirmed");
-  const inWork = key => { const item = state.plan.get(key); return item && item.state !== "confirmed"; };
+  // Правка на екрані може закривати кілька знахідок звіту: ids перелічує їх усі.
+  const issue = key => board.items.find(item => item.id === key);
+  const real = () => board.items.filter(item => !item.review && item.id !== "gone");
+  const inWork = item => M.isActive(item, state.plan);
+  const working = () => board.working;
+  const free = () => M.order(board.groups);
+  const picked = () => free().filter(item => state.picked.has(item.id));
+  const idsOf = items => [...new Set(items.flatMap(item => item.ids))];
+  const setPlan = list => {
+    state.plan = new Map(list.map(item => [item.id, item]));
+    board = M.board({issues: issues(), plan: state.plan, since: state.since, started: state.run.started_at});
+    window.seo.currentSite(state.overview.site_key, state.newer ? null : {score: state.overview.score, fresh: board.groups.fresh.length > 0});
+  };
+  // Стан правки визначає та її частина, що далі від завершення.
+  const STEPS = ["left", "todo", "unverified", "fixed"];
+  function taken(item) {
+    const entries = item.ids.map(key => state.plan.get(key)).filter(entry => entry && STEPS.includes(entry.state)).sort((a, b) => STEPS.indexOf(a.state) - STEPS.indexOf(b.state));
+    return entries.length ? {...entries[0], left: entries.reduce((sum, entry) => sum + entry.left, 0), note: entries.find(entry => entry.note)?.note || ""} : null;
+  }
+  const isFixed = item => ["fixed", "unverified"].includes(taken(item).state);
   const score = value => value == null ? "—" : String(M.whole(value));
-  const setPlan = list => { state.plan = new Map(list.map(item => [item.id, item])); };
   const fill = (node, ...children) => node.replaceChildren(...children.flat(2).filter(child => child != null && child !== false && child !== ""));
   const button = (label, onclick, cls, props) => h("button", {type: "button", class: cls, onclick, ...props}, label);
 
@@ -92,17 +107,14 @@
   async function load() {
     const answer = await api(`/api/audits/${id}/overview`);
     if (answer.parent) { location.replace(`/audits/${answer.parent}#work`); return false; }
-    state.run = answer.run; state.overview = answer.overview; state.checking = answer.checking; state.newer = answer.newer; state.compare = null;
+    state.run = answer.run; state.overview = answer.overview; state.since = answer.since; state.checking = answer.checking; state.newer = answer.newer; state.compare = null;
     setPlan(answer.plan);
-    state.picked = new Set(savedPicks().filter(key => issue(key) && !inWork(key)));
-    if (!state.picked.size) for (const item of real()) if (item.main && !inWork(item.id)) state.picked.add(item.id);
-    if (!state.picked.size && !working().length) for (const item of real().slice(0, 5)) if (!inWork(item.id)) state.picked.add(item.id);
-    state.later = !real().some(item => item.main);
+    state.picked = new Set((savedPicks() || M.starters(board.groups)).filter(key => free().some(item => item.id === key)));
     document.title = `${state.overview.label} · SEO Auditor`;
     return true;
   }
   const PICKS = "seo-picks-" + id;
-  function savedPicks() { try { return JSON.parse(sessionStorage.getItem(PICKS)) || []; } catch { return []; } }
+  function savedPicks() { try { return JSON.parse(sessionStorage.getItem(PICKS)); } catch { return null; } }
   function savePicks() { try { sessionStorage.setItem(PICKS, JSON.stringify([...state.picked])); } catch {} }
 
   // ---------- Каркас ----------
@@ -110,19 +122,19 @@
     const o = state.overview, run = state.run;
     const exports = [["issues-html", "Список проблем, HTML"], ["issues-csv", "Список проблем, CSV"], ["html", "Усі дані, HTML"], ["csv", "Усі дані, CSV"]];
     const menu = (label, name, items) => h("details", {class: "menu", name: "audit-menu"}, h("summary", {class: "button", "aria-label": name}, label), h("div", null, items));
-    parts.tabs = h("nav", {class: "stages", "aria-label": "Етапи"});
+    parts.tabs = h("nav", {class: "stages", "aria-label": "Розділи аудиту"});
     parts.notes = h("div", {class: "notes"});
     parts.band = band();
     parts.list = h("section", {class: "fixes", "aria-label": "Список правок"});
-    parts.map = h("div", {class: "card map"});
-    parts.detail = h("div", {class: "card detail", "aria-live": "off"});
-    parts.board = h("div", {class: "board"}, parts.list, h("section", {class: "side-panel", "aria-label": "Подробиці"}, parts.map, parts.detail));
+    parts.detail = h("div", {class: "detail", "aria-live": "off"});
+    parts.map = h("div", {class: "map"});
+    parts.board = h("div", {class: "board"}, parts.list, h("section", {class: "side-panel", "aria-label": "Подробиці"}, parts.detail, parts.map));
     parts.result = h("section", {class: "result"});
     root.replaceChildren(
-      h("header", {class: "audit-head"}, h("div", null, h("h1", null, o.label), h("span", null, `Аудит ${at(run.started_at)}, ${M.pageWord(o.checked)}`)),
-        h("div", {class: "actions"}, button("Копіювати завдання", copyTask), menu("Експорт", "Експорт", exports.map(([format, label]) => h("a", {href: `/api/audits/${id}/export/${format}`, download: ""}, label))),
-          menu("⋯", "Інші дії", [button("Повторити аудит", guard(repeat)), button("Як рахується оцінка", explainScore), button("Видалити аудит", () => confirmDelete({...run, label: o.label}, () => location.assign("/")), "danger")]))),
-      parts.tabs, parts.notes, parts.band.node, parts.board, parts.result);
+      h("header", {class: "audit-head"}, h("h1", null, o.label), parts.tabs, h("p", null, `${M.pageWord(o.checked)}, ${window.seo.ago(run.started_at)}`),
+        h("div", {class: "actions"}, menu("Експорт", "Експорт", exports.map(([format, label]) => h("a", {href: `/api/audits/${id}/export/${format}`, download: ""}, label))),
+          menu("⋯", "Інші дії", [button("Копіювати завдання", copyTask), button("Повторити аудит", guard(repeat)), button("Як рахується оцінка", explainScore), button("Видалити аудит", () => confirmDelete({...run, label: o.label}, () => location.assign("/")), "danger")]))),
+      parts.notes, parts.band.node, parts.board, parts.result);
     notes();
   }
   document.addEventListener("keydown", event => { const menu = event.key === "Escape" && document.querySelector("details.menu[open]"); if (menu) { menu.open = false; menu.querySelector("summary").focus(); } });
@@ -146,36 +158,33 @@
     return top.charAt(0).toLocaleLowerCase("uk") + top.slice(1).replace(/\.$/, "");
   }
 
-  // Смуга з оцінкою живе весь час, щоб числа й шкала змінювалися плавно.
+  // Оцінка живе весь час, щоб після перевірки число змінилося плавно.
   function band() {
-    const now = h("strong", {class: "score"}), next = h("strong", {class: "score next"}), arrow = h("svg", {class: "arrow", viewBox: "0 0 34 24", width: 28, height: 20, "aria-hidden": "true"}, h("path", {d: "M2 12 H31 M22 3 L31 12 L22 21"}));
-    const first = h("i"), second = h("i", {class: "next"}), bar = h("div", {class: "bar", role: "img"}, first, second), promise = h("span"), act = h("button", {type: "button", class: "primary big", onclick: () => primary()});
-    const node = h("section", {class: "band", "aria-label": "Оцінка й наступна дія"}, h("div", {class: "scores", "aria-live": "polite"}, now, arrow, next), h("div", {class: "band-bar"}, bar, promise), act);
+    const now = h("strong", {class: "score"}), was = h("span", {class: "was"}), title = h("p", {class: "headline"}), about = h("p", {class: "about"}), act = h("button", {type: "button", class: "primary big", onclick: () => primary()});
+    const node = h("section", {class: "band", "aria-label": "Оцінка й наступна дія"}, h("div", {class: "scores"}, now, was), h("div", {class: "band-text", "aria-live": "polite"}, title, about), act);
     let primary = () => {};
-    const set = (target, value) => {
-      const to = value == null ? null : M.whole(value), from = Number(target.dataset.value);
-      if (to == null) { target.textContent = "—"; return; }
-      target.dataset.value = to;
-      cancelAnimationFrame(target.frame);
-      if (!Number.isFinite(from) || target.textContent === "" || from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) { target.textContent = to; return; }
+    const set = value => {
+      const to = value == null ? null : M.whole(value), from = Number(now.dataset.value);
+      if (to == null) { now.textContent = "—"; return; }
+      now.dataset.value = to;
+      cancelAnimationFrame(now.frame);
+      if (!Number.isFinite(from) || now.textContent === "" || from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) { now.textContent = to; return; }
       const started = performance.now();
-      const step = time => { const k = Math.min(1, (time - started) / 350); target.textContent = Math.round(from + (to - from) * (1 - (1 - k) ** 3)); if (k < 1) target.frame = requestAnimationFrame(step); };
-      target.frame = requestAnimationFrame(step);
+      const step = time => { const k = Math.min(1, (time - started) / 350); now.textContent = Math.round(from + (to - from) * (1 - (1 - k) ** 3)); if (k < 1) now.frame = requestAnimationFrame(step); };
+      now.frame = requestAnimationFrame(step);
     };
-    return {node, draw({current, target, text, label, run, busy}) {
-      const ahead = current != null && target != null && M.whole(target) > M.whole(current);
-      set(now, current); set(next, ahead ? target : current);
-      arrow.style.display = next.style.display = ahead ? "" : "none";
-      first.style.width = (current || 0) + "%"; second.style.width = ahead ? target - current + "%" : "0%";
-      bar.setAttribute("aria-label", ahead ? `Зараз ${score(current)}, після плану ${score(target)}` : `Оцінка ${score(current)} зі 100`);
-      promise.textContent = text; act.textContent = label || ""; act.hidden = !label; act.disabled = Boolean(busy) || !run; primary = run || (() => {});
+    return {node, draw({current, before, text, note, label, run}) {
+      set(current);
+      was.textContent = before != null && current != null && M.whole(before) !== M.whole(current) ? `було ${M.whole(before)}` : "";
+      title.textContent = text; about.textContent = note || ""; about.hidden = !note;
+      act.textContent = label || ""; act.hidden = !label; act.disabled = !run; primary = run || (() => {});
     }};
   }
 
   function draw() {
-    const o = state.overview, stage = state.stage, checked = [...state.plan.values()].filter(item => item.state === "confirmed").length;
-    const tabs = [["plan", "План", real().filter(item => !inWork(item.id)).length], ["work", "У роботі", working().length], ["result", "Результат", checked], ["data", "Усі дані", null]];
-    keepFocus(parts.tabs, () => parts.tabs.replaceChildren(...tabs.map(([key, label, n]) => button([label, n != null && h("span", null, number(n))], () => go(key), "", {"aria-pressed": String(key === stage), "data-key": "stage-" + key}))));
+    const stage = state.stage, checked = [...state.plan.values()].filter(item => item.state === "confirmed").length;
+    const tabs = [["plan", "План", free().length], ["work", "У роботі", working().length], ["result", "Результат", checked], ["data", "Усі дані", 0]];
+    keepFocus(parts.tabs, () => parts.tabs.replaceChildren(...tabs.map(([key, label, n]) => button([label, n > 0 && h("span", null, number(n))], () => go(key), "", {"aria-pressed": String(key === stage), "data-key": "stage-" + key}))));
     data.hidden = stage !== "data";
     parts.band.node.hidden = stage === "data";
     parts.board.hidden = stage !== "plan" && stage !== "work";
@@ -183,13 +192,13 @@
     if (stage === "data") { window.seoData.open(); return; }
     drawBand();
     if (stage === "result") { drawResult(); return; }
-    const order = visible();
-    if (!order.includes(state.sel)) state.sel = order[0] || "";
-    drawList(); drawMap(); drawDetail();
-    root.dataset.score = score(o.score);
+    const shown = visible();
+    if (!shown.includes(state.sel)) state.sel = shown[0] || "";
+    drawList(); drawPanel();
   }
+  function drawPanel() { drawDetail(); drawMap(); }
   function go(stage, quiet) {
-    state.stage = stage; state.tile = null; state.rows = 5;
+    state.stage = stage; state.tile = null; state.rows = null;
     if (!quiet) history.replaceState(null, "", "#" + stage);
     draw();
   }
@@ -201,58 +210,57 @@
   }
 
   function drawBand() {
-    const o = state.overview, now = o.score, stage = state.stage, check = state.check;
-    const planned = [...working().map(item => item.id), ...(stage === "plan" ? state.picked : [])];
-    const target = planned.length ? M.forecast(issues(), planned) : now;
-    const rise = now == null ? 0 : M.whole(target) - M.whole(now);
-    if (check) { parts.band.draw({current: now, target, text: check.total ? `Перевіряємо ${number(check.done)} з ${M.pageWord(check.total)}` : "Починаємо перевірку", label: "Зупинити перевірку", run: guard(() => api(`/api/audits/${check.id}/cancel`, {}))}); return; }
-    if (stage === "result") { parts.band.draw({current: now, target, text: state.compare?.before ? resultLine() : "", label: state.compare?.before ? "Скопіювати підсумок клієнту" : "", run: copyResult}); return; }
+    const now = state.overview.score, stage = state.stage, check = state.check, work = working(), chosen = stage === "plan" ? picked() : [];
+    const planned = work.length ? M.forecast(issues(), idsOf(work)) : null, after = M.forecast(issues(), idsOf([...work, ...chosen]));
+    const show = (text, note, label, run) => parts.band.draw({current: now, before: state.since?.score, text, note, label, run});
+    if (check) return show("Перевіряємо виправлене", check.total ? `${number(check.done)} з ${M.pageWord(check.total)}` : "Починаємо", "Зупинити перевірку", guard(() => api(`/api/audits/${check.id}/cancel`, {})));
+    if (stage === "result") return state.compare?.before ? show(resultLine(), "", "Скопіювати підсумок клієнту", copyResult) : show(state.compare ? "Поки немає з чим порівняти" : "", "");
     if (stage === "work") {
-      const fixed = working().filter(item => item.state === "fixed" || item.state === "unverified").map(item => item.id);
-      const scope = M.recheckScope(o, fixed);
-      parts.band.draw({current: now, target, label: fixed.length ? `Перевірити ${M.fixesTaken(fixed.length)}` : working().length ? "Перевірити виправлене" : "",
-        text: !working().length ? "" : !fixed.length ? "Позначайте виправлене, а програма це перевірить" : scope.quick ? `Перевіримо лише змінене: ${M.pageWord(scope.pages)}` : "Пройдемо весь сайт ще раз і звіримо кожну правку", run: fixed.length ? recheck : null});
-      return;
+      if (!work.length) return show("У роботі поки нічого", "");
+      const fixed = work.filter(isFixed), scope = M.recheckScope(state.overview, idsOf(fixed)), rise = now != null && M.whole(planned) > M.whole(now);
+      return show(`У роботі ${M.fixes(work.length)}${rise ? `, оцінка стане ${M.whole(planned)}` : ""}`,
+        !fixed.length ? "Позначайте виправлене, а програма це перевірить." : scope.quick ? `Перевіримо лише змінене: ${M.pageWord(scope.pages)}.` : "Пройдемо весь сайт ще раз і звіримо кожну правку.",
+        fixed.length ? `Перевірити ${M.fixesTaken(fixed.length)}` : "Перевірити виправлене", fixed.length ? recheck : null);
     }
-    const n = state.picked.size, gain = n ? M.fixes(n) : "";
-    parts.band.draw({current: now, target, text: !real().length ? "Проблем не знайдено" : !n ? (working().length ? "Усе вибране вже в роботі" : "Виберіть, що виправите") : rise > 0 ? `${gain} ${form(n, "підніме", "піднімуть", "піднімуть")} оцінку на ${M.balls(rise)}` : `${gain} ${form(n, "додасть", "додадуть", "додадуть")} менше бала`,
-      label: n ? `Взяти ${M.fixesTaken(n)} в роботу` : real().length ? "Взяти в роботу" : "", run: n ? take : null});
+    if (!free().length) return show(work.length ? "Усі правки вже в роботі" : board.groups.off.length || board.groups.review.length ? "Виправляти нічого" : "Проблем не знайдено", "");
+    const {title, about} = M.headline({now, working: planned, after, picked: chosen, groups: board.groups, partial: Boolean(state.overview.partial || state.run.resumable), since: state.since, date: state.since ? new Date(state.since.at).toLocaleDateString("uk-UA") : ""});
+    show(title, about, chosen.length ? "Взяти в роботу" : "Виберіть правки", chosen.length ? take : null);
   }
 
   // ---------- Список ----------
+  const FOLDED = ["small", "review", "off"];
   function groups() {
-    if (state.stage === "work") {
-      const mine = who => working().map(item => issue(item.id)).filter(item => item.who === who);
-      return [["dev", "Розробнику"], ["content", "Контент-менеджеру"]].map(([who, title]) => ({key: who, title: `${title}, ${mine(who).length}`, items: mine(who), open: true, action: ["Копіювати завдання", () => copyFor(mine(who), title === "Розробнику" ? "Завдання розробнику скопійовано" : "Завдання контент-менеджеру скопійовано")]})).filter(group => group.items.length);
-    }
-    const free = issues().filter(item => !inWork(item.id)), main = free.filter(item => item.main), later = free.filter(item => !item.main && !item.review), review = free.filter(item => item.review);
-    const all = main.length && main.every(item => state.picked.has(item.id)), points = Math.round(later.reduce((sum, item) => sum + item.points, 0));
-    return [main.length && {key: "main", title: "Спершу це", items: main, open: true, action: [all ? "Зняти всі" : "Вибрати всі", () => pick(all ? [...state.picked].filter(key => !main.some(item => item.id === key)) : [...state.picked, ...main.map(item => item.id)])]},
-      later.length && {key: "later", title: main.length ? `Можна пізніше: ${M.fixes(later.length)}${points ? `, ще ${M.balls(points)}` : ""}` : "Що можна покращити", items: later, open: state.later, action: main.length > 0 && [state.later ? "Згорнути" : "Показати", () => { state.later = !state.later; draw(); }]},
-      review.length && {key: "review", title: `Перевірте намір: ${review.length}`, about: "Це може бути правильним налаштуванням, тому на оцінку не впливає.", items: review, open: state.review, action: [state.review ? "Згорнути" : "Показати", () => { state.review = !state.review; draw(); }]}].filter(Boolean);
+    if (state.stage === "work") return [["dev", "Розробнику"], ["content", "Контент-менеджеру"]].map(([who, title]) => {
+      const items = working().filter(item => item.who === who);
+      return {key: who, title, items, open: true, action: ["Копіювати завдання", () => copyFor(items, `Завдання скопійовано: ${M.fixes(items.length)}`)]};
+    }).filter(group => group.items.length);
+    const g = board.groups, sum = items => M.gain(M.total(items));
+    return [["fresh", "Нове з минулого аудиту", ""], ["hot", "Серйозне", sum(g.hot)], ["best", "Покращення", sum(g.best)], ["spot", "Точкові помилки", sum(g.spot)], ["small", `Дрібниці, ${g.small.length}`, sum(g.small)], ["review", `Перевірте намір, ${g.review.length}`, ""], ["off", `Не критично, ${g.off.length}`, ""]]
+      .map(([key, title, value]) => ({key, title, value, items: g[key], fold: FOLDED.includes(key), open: !FOLDED.includes(key) || state.open.has(key),
+        about: key === "review" ? "Це може бути правильним налаштуванням, тому на оцінку не впливає." : key === "off" ? "Ви вирішили цього не виправляти. В оцінці ці знахідки враховано." : ""})).filter(group => group.items.length);
   }
   const visible = () => groups().filter(group => group.open).flatMap(group => group.items.map(item => item.id));
 
   const STATUS = {todo: ["", "Ще не зроблено"], fixed: ["wait", "Чекає перевірки"], unverified: ["wait", "Не вдалося перевірити"], confirmed: ["ok", "Підтверджено"]};
   function status(item) {
-    if (item.state === "left") { const now = issue(item.id); return ["bad", item.reason || (now.once === "setting" ? "Ще не виправлено" : `Ще є на ${count(item.left, "сторінці", "сторінках", "сторінках")}`)]; }
-    return STATUS[item.state];
+    const entry = taken(item);
+    if (entry.state === "left") return ["bad", entry.reason || (item.once === "setting" ? "Ще не виправлено" : `Ще є на ${count(entry.left, "сторінці", "сторінках", "сторінках")}`)];
+    return STATUS[entry.state];
   }
-  function row(item) {
-    const work = state.stage === "work", taken = state.plan.get(item.id), on = work ? taken.state === "fixed" || taken.state === "unverified" : state.picked.has(item.id), current = item.id === state.sel && !state.tile;
-    const [tone, text] = work ? status(taken) : ["gain", item.review ? "" : M.gain(item.points)];
-    return h("div", {class: "fix" + (current ? " current" : "")}, item.review ? h("span", {class: "fix-check"}) : h("label", {class: "fix-check"}, h("input", {type: "checkbox", checked: on, "data-key": "check-" + item.id, "aria-label": `${work ? "Виправлено" : "Додати до плану"}: ${item.act}`, onchange: () => toggle(item.id)})),
-      h("button", {type: "button", "data-key": "fix-" + item.id, "aria-current": current ? "true" : null, onclick: () => select(item.id)}, h("span", {class: "fix-text"}, h("b", null, item.act), h("small", null, h("i", {class: "dot " + item.priority}), M.meta(item))), h("span", {class: "fix-value " + tone}, text)));
+  function row(item, group) {
+    const work = state.stage === "work", current = item.id === state.sel && !state.tile, plain = group.key === "review" || group.key === "off";
+    const [tone, text] = work ? status(item) : ["", group.key === "fresh" || plain ? "" : M.gain(item.points)];
+    return h("div", {class: "fix" + (current ? " current" : "")}, plain ? h("span", {class: "fix-check"}) : h("label", {class: "fix-check"}, h("input", {type: "checkbox", checked: work ? isFixed(item) : state.picked.has(item.id), "data-key": "check-" + item.id, "aria-label": `${work ? "Виправлено" : "Додати до плану"}: ${item.act}`, onchange: () => toggle(item.id)})),
+      h("button", {type: "button", "data-key": "fix-" + item.id, "aria-current": current ? "true" : null, onclick: () => select(item.id)}, h("span", {class: "fix-text"}, h("b", null, item.act), h("span", null, M.where(item))), h("span", {class: "fix-value " + tone}, text)));
   }
   function drawList() {
-    const o = state.overview, list = [];
-    if (state.stage === "plan") {
-      const free = issues().filter(item => !inWork(item.id)), chosen = [...state.picked].sort().join();
-      const chips = M.presets(free);
-      if (chips.length > 1) list.push(h("div", {class: "chips"}, h("span", null, "Вибрати"), chips.map(chip => button(`${chip.label}, буде ${score(M.forecast(issues(), [...working().map(item => item.id), ...chip.ids]))}`, () => pick(chip.ids), "", {"data-key": "chip-" + chip.id, "aria-pressed": String([...chip.ids].sort().join() === chosen)}))));
+    const o = state.overview, list = [], found = groups();
+    const fold = key => { if (!state.open.delete(key)) state.open.add(key); draw(); };
+    for (const group of found) {
+      const name = [h("span", null, group.title), group.value && h("span", {class: "sum"}, group.value)];
+      list.push(h("div", {class: `group group-${group.key}`}, h("div", {class: "group-head"}, h("h2", null, group.fold ? button([name[0], window.seo.icon("M7 5 L11 9 L7 13", 14), name[1]], () => fold(group.key), "fold", {"data-key": "group-" + group.key, "aria-expanded": String(group.open)}) : name), group.action && button(group.action[0], group.action[1], "quiet", {"data-key": "copy-" + group.key})),
+        group.open && group.about && h("p", {class: "group-about"}, group.about), group.open && group.items.map(item => row(item, group))));
     }
-    const found = groups();
-    for (const group of found) list.push(h("div", {class: "group"}, h("div", {class: "group-head"}, h("h2", null, group.title), group.action && button(group.action[0], group.action[1], "quiet", {"data-key": "group-" + group.key, "aria-expanded": group.key === "later" || group.key === "review" ? String(group.open) : null})), group.open && group.about && h("p", {class: "group-about"}, group.about), group.open && h("div", {class: "fix-list"}, group.items.map(row))));
     if (!found.length) list.push(state.stage === "work" ? h("div", {class: "blank"}, h("h2", null, "Тут будуть правки, які ви взяли в роботу"), h("p", null, "Програма поділить їх між розробником і контентом, а потім перевірить, чи все виправлено."), button("Перейти до плану", () => go("plan"), "primary"))
       : h("div", {class: "blank"}, h("h2", null, working().length ? "Усі правки вже в роботі" : "Проблем не знайдено"), h("p", null, working().length ? "Позначте виправлене й перевірте результат." : "Серед перевірених сторінок помилок немає."), working().length ? button("Перейти до роботи", () => go("work"), "primary") : button("Повторити аудит", guard(repeat))));
     if (state.stage === "plan") {
@@ -267,14 +275,14 @@
 
   function select(key) {
     const changed = key !== state.sel;
-    state.sel = key; state.tile = null; state.rows = 5; state.whole = false; drawList(); drawMap(); drawDetail();
+    state.sel = key; state.tile = null; state.rows = null; state.whole = false; drawList(); drawPanel();
     // Нова правка починається із заголовка, а не там, де закінчили читати попередню.
     const panel = parts.detail.parentElement, above = panel.getBoundingClientRect().top - parts.detail.getBoundingClientRect().top;
     if (changed && above > 0) panel.scrollTop -= above + 14;
   }
   function pick(keys) {
-    const before = new Set(state.picked);
-    state.picked = new Set(keys.filter(key => issue(key) && !issue(key).review && !inWork(key)));
+    const before = new Set(state.picked), allowed = new Set(free().map(item => item.id));
+    state.picked = new Set(keys.filter(key => allowed.has(key)));
     state.undo = () => { state.picked = before; savePicks(); draw(); };
     savePicks(); draw();
   }
@@ -283,36 +291,52 @@
     setPlan(answer.plan);
     draw();
   }
+  // restore запам'ятовує рішення щодо знахідок і повертає функцію, яка їх відновить.
+  function restore(ids) {
+    const before = ids.map(key => {
+      const entry = state.plan.get(key), known = entry && entry.state !== "confirmed";
+      return {id: key, state: !known ? "none" : ["fixed", "ignored"].includes(entry.state) ? entry.state : "todo", ...(entry?.note ? {note: entry.note} : {})};
+    });
+    return guard(() => save(before));
+  }
   function toggle(key) {
+    const item = issue(key);
     state.sel = key; state.tile = null;
     if (state.stage === "plan") {
       const on = state.picked.has(key);
       pick(on ? [...state.picked].filter(other => other !== key) : [...state.picked, key]);
-      if (on) toast(`Прибрано з плану: ${issue(key).act}`, undo);
+      if (on) toast(`Прибрано з плану: ${item.act}`, undo);
       return;
     }
-    const item = state.plan.get(key), next = item.state === "fixed" || item.state === "unverified" ? "todo" : "fixed", before = item.state === "fixed" ? "fixed" : "todo";
-    item.state = next;
+    const next = isFixed(item) ? "todo" : "fixed", back = restore(item.ids);
+    for (const one of item.ids) if (state.plan.has(one)) state.plan.get(one).state = next;
     draw();
-    state.undo = guard(() => save([{id: key, state: before}]));
-    guard(save)([{id: key, state: next}]);
+    state.undo = back;
+    guard(save)(item.ids.map(one => ({id: one, state: next})));
   }
+  // Відкладене не повертається щомісяця, доки серед нього не з'явиться нове.
+  const dismiss = guard(async item => {
+    const back = restore(item.ids), off = board.groups.off.includes(item), at = visible().indexOf(item.id);
+    await save(item.ids.map(key => ({id: key, state: off ? "none" : "ignored"})));
+    if (!off) { state.sel = visible()[Math.min(at, visible().length - 1)] || ""; state.rows = null; draw(); }
+    state.undo = back;
+    toast(off ? `Повернуто до плану: ${item.act}` : item.review ? "Більше про це не питатимемо" : `Не критично: ${item.act}`, undo);
+  });
   function undo() { const back = state.undo; state.undo = null; toast(""); if (back) back(); }
 
   const take = guard(async () => {
-    const keys = issues().map(item => item.id).filter(key => state.picked.has(key));
-    await api(`/api/audits/${id}/plan`, {items: keys.map(key => ({id: key, state: "todo", ...(state.notes[key] ? {note: state.notes[key]} : {})}))}).then(answer => setPlan(answer.plan));
+    const items = picked(), keys = items.map(item => item.id), ids = idsOf(items), notes = Object.fromEntries(items.flatMap(item => item.ids.map(key => [key, state.notes[item.id]])));
+    await api(`/api/audits/${id}/plan`, {items: ids.map(key => ({id: key, state: "todo", ...(notes[key] ? {note: notes[key]} : {})}))}).then(answer => setPlan(answer.plan));
     state.picked.clear(); savePicks();
-    state.sel = keys[0];
+    state.sel = working().find(item => item.ids.includes(ids[0]))?.id || "";
     go("work");
-    const back = guard(async () => { await save(keys.map(key => ({id: key, state: "none"}))); state.picked = new Set(keys); savePicks(); go("plan"); });
-    state.undo = back;
-    toast(`У роботі ${M.fixes(keys.length)}`, undo);
+    state.undo = guard(async () => { await save(ids.map(key => ({id: key, state: "none"}))); state.picked = new Set(keys); savePicks(); go("plan"); });
+    toast(`У роботі ${M.fixes(working().length)}`, undo);
   });
 
   // ---------- Повторна перевірка ----------
   const recheck = guard(async () => {
-    const waiting = working().filter(item => item.state === "fixed" || item.state === "unverified").map(item => item.id);
+    const waiting = idsOf(working().filter(isFixed)).filter(key => state.plan.has(key));
     const run = await api(`/api/audits/${id}/recheck`, {});
     if (!run.quick) { location.assign(`/audits/${run.id}#result`); return; }
     await watchCheck(run.id, run.pages, waiting);
@@ -332,7 +356,8 @@
     await load();
     state.sel = before;
     const results = waiting.map(key => state.plan.get(key)).filter(Boolean), ok = results.filter(item => item.state === "confirmed").length, left = results.find(item => item.state === "left") || results.find(item => item.state === "unverified");
-    if (left && issue(left.id)) state.sel = left.id;
+    const next = left && board.items.find(item => item.ids.includes(left.id));
+    if (next) state.sel = next.id;
     notes(); draw();
     toast(ok === results.length ? `Підтверджено ${M.fixesTaken(ok)}` : ok ? `Підтверджено ${ok} з ${results.length}. Решта ще потребує уваги` : left?.state === "unverified" ? left.reason : "Поки не виправлено: проблема лишилася на сторінках");
   }
@@ -341,8 +366,10 @@
 
   // ---------- Карта ----------
   function drawMap() {
+    parts.map.hidden = !state.map;
+    if (!state.map) return;
     const o = state.overview, current = issue(state.sel), whole = state.whole || !current, grid = parts.grid?.overview === o ? parts.grid : buildMap();
-    const targets = new Set(current?.targets || []), levels = M.worst(issues(), [], grid.all);
+    const targets = new Set(current?.targets || []), levels = M.worst(real(), [], grid.all);
     grid.title.textContent = whole ? "Уся карта сайту" : current.site && !targets.size ? "Стосується всього сайту" : `Де це: ${M.pageWord(current.pages || targets.size)}`;
     grid.flip.textContent = whole ? "Лише ця правка" : "Уся карта";
     grid.flip.hidden = !current;
@@ -354,16 +381,22 @@
       tile.node.style.setProperty("--share", String(0.4 + 0.6 * share));
     }
   }
+  function showMap(on) {
+    state.map = on;
+    if (!on) { state.tile = null; state.whole = false; }
+    drawList(); drawPanel();
+    if (on) parts.map.scrollIntoView({block: "nearest"});
+  }
   function buildMap() {
     const o = state.overview, model = M.tiles(o.sections), tiles = [];
     const title = h("h2"), flip = button("", () => { state.whole = !state.whole; drawMap(); }, "quiet");
     const rows = model.rows.map(section => h("div", {class: "map-row"}, h("span", {title: section.name}, section.name), h("div", {class: `cols-${model.cols}`}, section.tiles.map(pages => {
       const name = pages.length === 1 ? pages[0][1] : `${pages[0][1]} … ${pages.at(-1)[1]}, ${M.pageWord(pages.length)}`;
-      const tile = {pages, node: h("button", {type: "button", title: name, "aria-label": name, onclick: () => { state.tile = state.tile === tile ? null : tile; drawList(); drawMap(); drawDetail(); }})};
+      const tile = {pages, node: h("button", {type: "button", title: name, "aria-label": name, onclick: () => { state.tile = state.tile === tile ? null : tile; drawList(); drawPanel(); }})};
       tiles.push(tile);
       return tile.node;
     }))));
-    fill(parts.map, h("div", {class: "card-head"}, title, flip), h("div", {class: "map-rows"}, rows), model.size > 1 && h("p", {class: "muted"}, `Один квадрат — ${count(model.size, "сторінка", "сторінки", "сторінок")} поспіль`), !tiles.length && h("p", {class: "muted"}, "Жодної сторінки не перевірено."));
+    fill(parts.map, h("div", {class: "map-head"}, title, flip, button("Сховати", () => showMap(false), "quiet")), h("div", {class: "map-rows"}, rows), model.size > 1 && h("p", {class: "muted"}, `Один квадрат — ${count(model.size, "сторінка", "сторінки", "сторінок")} поспіль`), !tiles.length && h("p", {class: "muted"}, "Жодної сторінки не перевірено."));
     parts.grid = {overview: o, title, flip, tiles, all: o.sections.flatMap(section => section.pages.map(page => page[0]))};
     return parts.grid;
   }
@@ -374,27 +407,57 @@
   const place = url => !state.overview.origin || url.startsWith(state.overview.origin + "/") ? M.path(url) : url;
   function pageURL(path) { const o = state.overview; return o.origin ? o.origin + path : /^[^/]+\//.test(path) ? "https://" + path : ""; }
 
+  // Доказ показуємо так, як його бачать люди й боти: маршрутом адреси, виглядом у Google, числами або кодом.
+  function chain(steps, want) {
+    const own = steps.every(step => !/^https?:/i.test(step.text) || !state.overview.origin || step.text.startsWith(state.overview.origin + "/"));
+    const tone = code => want ? "" : code >= "400" && code < "600" ? "bad" : code >= "300" && code < "400" ? "warn" : "";
+    return h("div", {class: "route-line"}, h("span", null, want ? "Має бути" : "Зараз"), h("ol", null, steps.map(step => h("li", {class: step.bad ? "wrong" : null}, h("span", null, own ? place(step.text) : step.text, step.code && h("b", {class: tone(step.code)}, " " + step.code))))));
+  }
+  function crumbs(url) { try { const parsed = new URL(url); return [parsed.host.replace(/^www\./, ""), ...decodeURI(parsed.pathname).split("/").filter(Boolean)].join(" › "); } catch { return url; } }
+  function snippet(item) {
+    const s = item.snippet, title = s.field === "title", empty = !s.shown && !s.cut, text = empty ? (title ? "Без title" : "Без опису") : [s.shown, s.cut && h("mark", null, s.cut)];
+    const twins = item.key.endsWith("_duplicate") ? item.rows.filter(entry => entry.found === item.rows[0].found).length : 0;
+    const note = empty ? (title ? "Заголовок Google підбере сам." : "Опис Google збере сам із тексту сторінки.") : twins > 1 ? `Такий самий ${title ? "title" : "опис"} мають ${M.pageWord(twins)}.` : s.cut ? `Приблизно ${number(s.width)} px, у видачі видно ${s.limit}. Виділене не поміститься.` : `Приблизно ${number(s.width)} px із ${s.limit}.`;
+    return [h("div", {class: "proof serp"}, h("span", {class: "serp-url"}, crumbs(s.url)), h("p", {class: "serp-title"}, title ? text : s.title || "Без title"), title ? s.description && h("p", {class: "serp-text"}, s.description) : h("p", {class: "serp-text"}, text), h("p", {class: "proof-note"}, note)),
+      s.tails?.length > 0 && h("table", {class: "tails"}, h("thead", null, h("tr", null, h("th", null, "Однаковий кінець із шаблону"), h("th", null, "сторінок"), h("th", null, "поміститься без нього"))), h("tbody", null, s.tails.map(tail => h("tr", null, h("td", {title: tail.text}, h("span", null, tail.text)), h("td", null, number(tail.pages)), h("td", null, number(tail.fit))))))];
+  }
+  function numbers(item) {
+    const lines = item.rows.slice(0, 5).map(entry => [entry.url, Number(/\d+/.exec(entry.found || "")?.[0] || 0)]);
+    return h("div", {class: "proof"}, h("ul", {class: "numbers"}, lines.map(([url, n]) => h("li", null, h("span", null, place(url)), h("div", {class: "bar", "aria-hidden": "true"}, h("i", {style: {width: Math.min(100, n) + "%"}})), h("b", null, number(n))))), h("p", {class: "proof-note"}, "Власні слова сторінки, без меню й підвалу. Орієнтир від 100."));
+  }
+  function proof(item) {
+    if (item.route) return h("div", {class: "proof route"}, chain(item.route.now), chain(item.route.want, true), item.route.note && h("p", {class: "proof-note"}, item.route.note));
+    if (item.snippet) return snippet(item);
+    if (item.key === "thin_content" && item.rows?.length) return numbers(item);
+    const found = M.firstLine(item);
+    return h("div", {class: "proof pair"}, found && [h("span", null, "Зараз"), h("code", {class: "now"}, found)], h("span", null, "Має бути"), h("code", null, item.want));
+  }
+
   function drawDetail() {
     if (state.tile) { drawPage(); return; }
     const item = issue(state.sel);
     parts.detail.hidden = !item;
     if (!item) return;
-    const taken = state.plan.get(item.id), rows = (item.rows || []).filter(entry => entry.url), found = M.firstLine(item), shown = rows.slice(0, state.rows);
-    const evidence = entry => { const lines = (entry.found || "").split("\n").filter(Boolean); return lines.slice(0, 4).join("\n") + (lines.length > 4 ? "\n…" : ""); };
-    const note = h("input", {type: "text", maxLength: 1000, value: taken?.note || state.notes[item.id] || "", placeholder: "Додасться до завдання", onchange: () => { state.notes[item.id] = note.value; if (taken) guard(async () => { const answer = await api(`/api/audits/${id}/plan`, {items: [{id: item.id, state: "", note: note.value}]}); setPlan(answer.plan); })(); }});
+    const entry = inWork(item) ? taken(item) : null, off = board.groups.off.includes(item), plain = item.review || off, limit = state.rows ?? (item.snippet?.template ? 0 : 5);
+    const rows = (item.rows || []).filter(row => row.url), shown = rows.slice(0, limit), alike = rows.length > 1 && rows.every(row => row.url === rows[0].url);
+    const evidence = row => { const lines = (row.found || "").split("\n").filter(Boolean); return lines.slice(0, 4).join("\n") + (lines.length > 4 ? "\n…" : ""); };
+    const note = h("input", {type: "text", maxLength: 1000, value: entry?.note || state.notes[item.id] || "", placeholder: "Додасться до завдання", onchange: () => { state.notes[item.id] = note.value; if (entry) guard(async () => { const answer = await api(`/api/audits/${id}/plan`, {items: item.ids.map(key => ({id: key, state: "", note: note.value}))}); setPlan(answer.plan); })(); }});
+    const more = item.count > 50 ? `Показати 50 із ${number(item.count)}` : limit ? `Показати ще ${number(rows.length - shown.length)}` : `Показати сторінки, ${number(rows.length)}`;
     fill(parts.detail, h("div", null, h("h2", null, item.act), h("p", {class: "why"}, item.why)),
-      h("div", {class: "pair"}, found && h("div", null, h("span", null, "Зараз"), h("code", {class: "now"}, found)), h("div", null, h("span", null, "Має бути"), h("code", {class: "want"}, item.want))),
-      taken?.state === "unverified" && h("p", {class: "warn"}, taken.reason), item.summary && h("p", null, item.summary), h("p", null, item.fix),
-      item.review ? null : h("label", {class: "note-field"}, "Нотатка для виконавця", note),
-      shown.length > 0 && h("div", {class: "where"}, h("h3", null, item.count === item.pages && !item.site ? "Сторінки" : "Де саме"), h("ul", null, shown.map(entry => h("li", null, link(entry.url, place(entry.url)), entry.http && entry.http !== "200" && h("b", null, entry.http), evidence(entry) && h("small", null, evidence(entry))))),
-        rows.length > shown.length ? button(item.count > 50 ? `Показати 50 із ${number(item.count)}` : `Показати ще ${number(rows.length - shown.length)}`, () => { state.rows = 50; drawDetail(); }, "quiet") : item.count > rows.length && h("a", {class: "more", href: `/api/audits/${id}/export/issues-csv`}, `Усі ${number(item.count)} у CSV`)),
-      state.stage === "work" && taken && button("Прибрати з роботи", guard(async () => { const before = taken.state === "fixed" ? "fixed" : "todo", text = taken.note; await save([{id: item.id, state: "none"}]); state.undo = guard(() => save([{id: item.id, state: before, note: text}])); toast(`Прибрано з роботи: ${item.act}`, undo); }), "quiet dim"));
+      proof(item), entry?.state === "unverified" && h("p", {class: "warn"}, entry.reason), h("p", null, item.fix), item.summary && h("p", {class: "muted"}, item.summary),
+      h("div", null, shown.length > 0 && h("ul", {class: "where", "aria-label": "Де саме"}, shown.map(row => h("li", null, !alike && link(row.url, place(row.url)), !alike && row.http && row.http !== "200" && h("b", null, row.http), evidence(row) && h("small", null, evidence(row))))),
+        rows.length > shown.length ? button(more, () => { state.rows = 50; drawDetail(); }, "quiet") : item.count > rows.length && h("a", {class: "more", href: `/api/audits/${id}/export/issues-csv`}, `Усі ${number(item.count)} у CSV`)),
+      !plain && h("label", {class: "note-field"}, "Нотатка для виконавця", note),
+      h("div", {class: "detail-actions"}, !plain && button([window.seo.icon("M6 6 H14 V15 H6 Z M4 12 V3 H11", 16), item.who === "dev" ? "Завдання розробнику" : "Завдання контент-менеджеру"], () => copyFor([item], "Завдання скопійовано")),
+        state.stage === "work" ? button("Прибрати з роботи", guard(async () => { const back = restore(item.ids); await save(item.ids.map(key => ({id: key, state: "none"}))); state.undo = back; toast(`Прибрано з роботи: ${item.act}`, undo); }), "ghost")
+          : button(off ? "Повернути до плану" : item.review ? "Це свідомо" : "Не критично", () => dismiss(item), "ghost", {title: off ? "" : "Більше не показувати в плані цього сайту"}),
+        !state.map && (item.targets?.length > 0 || M.everywhere(item)) && button("Показати на карті", () => showMap(true), "ghost")));
   }
 
   function drawPage() {
     const tile = state.tile, current = issue(state.sel), on = page => real().filter(item => M.everywhere(item) || item.targets?.includes(page));
     parts.detail.hidden = false;
-    const back = current && button("← До правки", () => { state.tile = null; drawList(); drawMap(); drawDetail(); }, "quiet");
+    const back = current && button("← До правки", () => { state.tile = null; drawList(); drawPanel(); }, "quiet");
     if (tile.pages.length > 1) {
       const bad = tile.pages.map(page => [page, on(page[0])]).filter(([, list]) => list.length);
       fill(parts.detail, h("div", null, h("h2", null, M.pageWord(tile.pages.length)), h("p", {class: "why"}, bad.length ? `З проблемами: ${bad.length}` : "Проблем не знайдено")),
@@ -403,8 +466,16 @@
     }
     const [key, path, code] = tile.pages[0], list = on(key), url = pageURL(path);
     fill(parts.detail, h("div", null, h("p", {class: "why"}, code ? `Відповідь сервера ${code}` : "Сервер не відповів"), h("h2", {class: "page-path"}, path)), h("p", null, list.length ? `На сторінці ${count(list.length, "проблема", "проблеми", "проблем")}` : "Проблем не знайдено"),
-      ...list.map(item => button([h("i", {class: "dot " + item.priority}), h("span", null, item.act)], () => { if (inWork(item.id) !== (state.stage === "work")) state.stage = inWork(item.id) ? "work" : "plan"; if (!item.main) state.later = true; state.tile = null; state.sel = item.id; state.rows = 5; draw(); }, "page-issue")),
+      ...list.map(item => button([h("i", {class: "dot " + item.priority}), h("span", null, item.act)], () => openFix(item), "page-issue")),
       h("div", {class: "actions"}, url && link(url, "Відкрити сторінку"), tile.group ? button("← До сторінок", () => { state.tile = tile.group; drawDetail(); }, "quiet") : back));
+  }
+  function openFix(item) {
+    // Зниклі сторінки зведено в одну правку, тож шукаємо ту, де знахідка справді стоїть.
+    const holds = other => other.ids.some(key => item.ids.includes(key)), [name, items] = [["work", board.working], ...Object.entries(board.groups)].find(([, list]) => list.some(holds)) || ["", [item]];
+    if (name !== "work") state.open.add(name);
+    state.stage = name === "work" ? "work" : "plan"; state.sel = items.find(holds).id; state.tile = null; state.rows = null; state.whole = false;
+    draw();
+    parts.list.querySelector(".current")?.scrollIntoView({block: "center"});
   }
 
   // ---------- Результат ----------
@@ -421,11 +492,11 @@
         working().length ? button("Перейти до роботи", () => go("work"), "primary") : button("Повторити аудит", guard(repeat), "primary")));
       return;
     }
-    const d = c.diff, left = PRIORITIES.reduce((sum, key) => sum + (d.left[key] || 0), 0), total = d.closed + left, unit = Math.max(1, Math.ceil(total / 900));
+    const d = c.diff, left = PRIORITIES.reduce((sum, key) => sum + (d.left[key] || 0), 0), total = d.closed + left, unit = Math.max(1, Math.ceil(total / 400));
     const serious = (d.left.critical || 0) + (d.left.high || 0), medium = d.left.medium || 0, small = d.left.low || 0;
     const squares = [["closed", d.closed], ["high", serious], ["medium", medium], ["low", small]].flatMap(([tone, n]) => Array.from({length: n ? Math.max(1, Math.round(n / unit)) : 0}, () => h("i", {class: tone})));
     const title = d.closed ? `Закрито ${number(d.closed)} із ${count(total, "зауваження", "зауважень", "зауважень")}` : d.fresh ? `Нових зауважень: ${number(d.fresh)}` : "Змін поки немає";
-    const closed = d.issues.filter(item => item.closed && !item.after), part = d.issues.filter(item => item.closed && item.after), fresh = d.issues.filter(item => item.fresh && !item.closed), next = real().slice().sort((a, b) => Number(b.main) - Number(a.main) || b.points - a.points).slice(0, 5);
+    const closed = d.issues.filter(item => item.closed && !item.after), part = d.issues.filter(item => item.closed && item.after), fresh = d.issues.filter(item => item.fresh && !item.closed), next = free().slice(0, 5);
     const line = (tone, text, value, cls) => h("li", null, h("i", {class: "dot " + tone}), h("span", null, text), h("b", {class: cls}, value));
     const card = (name, items, about, cls) => h("div", {class: "card " + (cls || "")}, h("h3", null, name), h("ul", null, items), about && h("p", null, about));
     const pick = h("select", {"aria-label": "З яким аудитом порівняти", onchange: () => guard(loadCompare)(pick.value)}, c.candidates.map(side => h("option", {value: side.id, selected: side.id === c.before.id}, side.before_fixes ? `цей аудит до правок, ${score(side.score)}` : `${at(side.at)}, ${score(side.score)}`)));
@@ -434,22 +505,21 @@
       h("div", {class: "result-cards"},
         card("Підтверджено", [...closed.map(item => line("good", item.act, M.gain(item.points), "gain")), ...part.map(item => line("medium", item.act, `${number(item.closed)} з ${number(item.before)}`)), !closed.length && !part.length && h("li", {class: "muted"}, "Поки нічого не закрито")], d.fresh ? null : "Нових проблем не з’явилося.", "navy"),
         fresh.length > 0 && card("З’явилося нове", fresh.map(item => line(item.priority, item.title, "+" + number(item.fresh), "bad"))),
-        card("Наступні", [...next.map(item => line(item.priority, item.act, M.gain(item.points), "gain")), !next.length && h("li", {class: "muted"}, "Виправляти нічого")], next.length && state.overview.score != null ? `Разом піднімуть оцінку до ${score(M.forecast(issues(), next.map(item => item.id)))}.` : null)),
+        card("Наступні", [...next.map(item => line(item.priority, item.act, M.gain(item.points), "gain")), !next.length && h("li", {class: "muted"}, "Виправляти нічого")], next.length && state.overview.score != null ? `Разом піднімуть оцінку до ${score(M.forecast(issues(), idsOf(next)))}.` : null)),
       d.unseen > 0 && h("p", {class: "muted"}, `Ще ${count(d.unseen, "зауваження", "зауваження", "зауважень")} із попереднього аудиту цього разу не вдалося звірити, тому закритими вони не вважаються.`),
       h("label", {class: "compare-with"}, "Порівняно з", c.candidates.length > 1 ? pick : h("span", null, c.before.before_fixes ? "цим аудитом до правок" : `аудитом ${at(c.before.at)}`)));
   }
   function copyResult() {
-    const c = state.compare, d = c.diff, left = PRIORITIES.reduce((sum, key) => sum + (d.left[key] || 0), 0), closed = d.issues.filter(item => item.closed && !item.after), next = real().filter(item => item.main).slice(0, 5);
+    const c = state.compare, d = c.diff, left = PRIORITIES.reduce((sum, key) => sum + (d.left[key] || 0), 0), closed = d.issues.filter(item => item.closed && !item.after), next = free().slice(0, 5);
     const text = [`${state.overview.label}: оцінка ${score(c.before.score)} → ${score(c.after.score)}`, `Закрито ${number(d.closed)} із ${count(d.closed + left, "зауваження", "зауважень", "зауважень")}.`, closed.length ? "\nВиправлено й перевірено:\n" + closed.map(item => "- " + item.act).join("\n") : "", next.length ? "\nДалі:\n" + next.map(item => "- " + item.act).join("\n") : ""].filter(Boolean).join("\n");
     copy(text + "\n", "Підсумок скопійовано");
   }
 
   // ---------- Завдання, пояснення, команди ----------
-  const noteMap = () => ({...state.notes, ...Object.fromEntries([...state.plan.values()].filter(item => item.note).map(item => [item.id, item.note]))});
+  const noteMap = () => Object.fromEntries(board.items.map(item => [item.id, state.notes[item.id] || item.ids.map(key => state.plan.get(key)?.note).find(Boolean)]));
   function copyFor(list, said) { if (!list.length) { toast("Спершу виберіть правки"); return; } copy(M.task(state.overview.label, list, noteMap()), said); }
   function copyTask() {
-    const keys = state.stage === "plan" && state.picked.size ? state.picked : new Set(working().map(item => item.id));
-    const list = issues().filter(item => keys.has(item.id));
+    const list = state.stage === "plan" && picked().length ? picked() : working();
     copyFor(list, `Завдання скопійовано: ${M.fixes(list.length)}`);
   }
   function explainScore() {
@@ -461,12 +531,13 @@
   }
   window.seo.commands(() => {
     if (!state.overview) return [];
-    const open = key => () => { state.stage = inWork(key) ? "work" : "plan"; const item = issue(key); if (item.review) state.review = true; else if (!item.main) state.later = true; state.sel = key; state.tile = null; state.whole = false; draw(); parts.list.querySelector(".current")?.scrollIntoView({block: "center"}); };
-    const commands = [state.picked.size && ["Взяти вибране в роботу", take], working().some(item => item.state === "fixed") && ["Перевірити виправлене", recheck], ["Скопіювати завдання розробнику", () => copyFor(issues().filter(item => item.who === "dev" && (state.picked.has(item.id) || inWork(item.id))), "Завдання розробнику скопійовано")],
-      ["Скопіювати завдання контент-менеджеру", () => copyFor(issues().filter(item => item.who === "content" && (state.picked.has(item.id) || inWork(item.id))), "Завдання контент-менеджеру скопійовано")], ["Повторити аудит цього сайту", guard(repeat)]].filter(Boolean).map(([title, run]) => ({title, run, kind: "Команда"}));
-    for (const chip of M.presets(issues().filter(item => !inWork(item.id)))) commands.push({title: `Вибрати: ${chip.label} ${chip.id === "all" ? form(chip.ids.length, "правка", "правки", "правок") : ""}`.trim(), kind: "Команда", run: () => { go("plan"); pick(chip.ids); }, quiet: true});
+    const mine = who => [...picked(), ...working()].filter(item => item.who === who);
+    const map = () => { if (state.stage !== "plan" && state.stage !== "work") go("plan"); state.whole = true; showMap(!state.map); };
+    const commands = [picked().length && ["Взяти вибране в роботу", take], working().some(isFixed) && ["Перевірити виправлене", recheck], ["Скопіювати завдання розробнику", () => copyFor(mine("dev"), "Завдання розробнику скопійовано")],
+      ["Скопіювати завдання контент-менеджеру", () => copyFor(mine("content"), "Завдання контент-менеджеру скопійовано")], ["Повторити аудит цього сайту", guard(repeat)], [state.map ? "Сховати карту сайту" : "Показати карту сайту", map]].filter(Boolean).map(([title, run]) => ({title, run, kind: "Команда"}));
+    for (const [title, keys] of [["Вибрати рекомендовані правки", M.starters(board.groups)], ["Вибрати всі правки", free().map(item => item.id)], ["Зняти вибір з усіх правок", []]]) commands.push({title, kind: "Команда", run: () => { go("plan"); pick(keys); }, quiet: true});
     for (const [key, title] of [["plan", "Показати план"], ["work", "Показати роботу"], ["result", "Показати результат"], ["data", "Показати всі дані"]]) if (key !== state.stage) commands.push({title, kind: "Перехід", run: () => go(key)});
-    for (const item of issues()) commands.push({title: item.act, words: `${item.title} ${item.key} ${item.key.replaceAll("_", " ")} ${(item.rows || []).slice(0, 5).map(entry => entry.http).join(" ")}`, kind: "Правка", run: open(item.id), quiet: true});
+    for (const item of [...Object.values(board.groups).flat(), ...working()]) commands.push({title: item.act, words: `${item.title} ${item.key} ${item.key.replaceAll("_", " ")} ${(item.rows || []).slice(0, 5).map(entry => entry.http).join(" ")}`, kind: "Правка", run: () => openFix(item), quiet: true});
     for (const button of document.querySelectorAll(".view-tabs button:not([hidden])")) commands.push({title: button.textContent, words: "дані таблиця", kind: "Дані", quiet: true, run: () => { go("data"); window.seoData.open(button.id.slice(4)); }});
     for (const section of state.overview.sections) for (const page of section.pages) commands.push({title: page[1], kind: "Сторінка", quiet: true, run: () => { if (state.stage !== "plan" && state.stage !== "work") state.stage = "plan"; state.tile = {pages: [page]}; draw(); }});
     return commands;
@@ -478,15 +549,15 @@
     if ((event.ctrlKey || event.metaKey) && event.code === "KeyZ" && !typing) { if (state.undo) { event.preventDefault(); undo(); } return; }
     if (typing || event.ctrlKey || event.metaKey || state.stage !== "plan" && state.stage !== "work") return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const order = visible(), next = order[order.indexOf(state.sel) + (event.key === "ArrowDown" ? 1 : -1)];
-      if (!order.length) return;
+      const shown = visible(), next = shown[shown.indexOf(state.sel) + (event.key === "ArrowDown" ? 1 : -1)];
+      if (!shown.length) return;
       event.preventDefault();
       if (next) select(next);
       const node = parts.list.querySelector(`[data-key="fix-${CSS.escape(state.sel)}"]`);
       node?.focus({preventScroll: true}); node?.scrollIntoView({block: "nearest"});
     } else if (event.code === "Space" && (target === document.body || target.dataset.key?.startsWith("fix-"))) {
       const key = target.dataset.key?.slice(4) || state.sel;
-      if (key && issue(key) && !issue(key).review) { event.preventDefault(); toggle(key); }
+      if (key && [...free(), ...working()].some(item => item.id === key)) { event.preventDefault(); toggle(key); }
     }
   });
   window.addEventListener("hashchange", () => { const stage = location.hash.slice(1); if (state.overview && STAGES.includes(stage)) go(stage, true); });
@@ -503,7 +574,7 @@
     skeleton();
     state.stage = STAGES.includes(wanted) ? wanted : working().length ? "work" : "plan";
     draw();
-    if (state.checking) guard(watchCheck)(state.checking, 0, working().filter(item => item.state === "fixed" || item.state === "unverified").map(item => item.id));
+    if (state.checking) guard(watchCheck)(state.checking, 0, idsOf(working().filter(isFixed)));
   }
   start().catch(error => { root.replaceChildren(h("div", {class: "blank"}, h("h2", null, "Не вдалося відкрити аудит"), h("p", null, error.message), h("a", {class: "button", href: "/"}, "На головну"))); });
 })();

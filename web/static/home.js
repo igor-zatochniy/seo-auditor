@@ -115,6 +115,7 @@
   const score = value => value == null ? "—" : String(plan.whole(value));
 
   function planLine(site) {
+    if (site.fresh) return h("b", {class: "new"}, "Є нове");
     const state = site.plan || {}, open = (state.todo || 0) + (state.fixed || 0) + (state.left || 0) + (state.unverified || 0);
     if (state.fixed) return `${plan.fixes(state.fixed)} ${state.fixed === 1 ? "чекає" : "чекають"} перевірки`;
     if (open) return `У роботі ${plan.fixes(open)}`;
@@ -135,21 +136,20 @@
     const card = [left, right];
     $("current").replaceChildren(...card);
     const data = await api(`/api/audits/${run.id}/overview`);
-    const overview = data.overview, now = overview.score, issues = overview.issues;
-    const working = data.plan.filter(item => item.state !== "confirmed"), confirmed = data.plan.length - working.length;
-    const wanted = working.length ? working.map(item => item.id) : plan.presets(issues).find(preset => preset.id === "main")?.ids || issues.filter(issue => !issue.review).map(issue => issue.id);
-    const next = plan.forecast(issues, wanted), before = site.scores.length > 1 ? site.scores.at(-2).score : null;
-    if (data.plan.length) left.querySelector("p").textContent = `Підтверджено ${plan.fixesTaken(confirmed)} з ${data.plan.length}`;
+    const overview = data.overview, now = overview.score, issues = overview.issues, chosen = data.plan.filter(item => item.state !== "ignored");
+    const board = plan.board({issues, plan: new Map(data.plan.map(item => [item.id, item])), since: data.since, started: data.run.started_at});
+    const working = chosen.filter(item => item.state !== "confirmed").map(item => item.id), free = plan.order(board.groups), first = new Set(plan.starters(board.groups));
+    const next = plan.forecast(issues, working.length ? working : free.filter(item => first.has(item.id)).flatMap(item => item.ids)), before = data.since?.score;
+    if (chosen.length) left.querySelector("p").textContent = `Підтверджено ${plan.fixesTaken(chosen.length - working.length)} з ${chosen.length}`;
     left.append(h("div", {class: "current-number"}, h("strong", {class: "score"}, score(now)), h("span", null, before != null && plan.whole(before) !== plan.whole(now) && h("span", null, "було ", score(before)), now != null && plan.whole(next) > plan.whole(now) && h("b", null, "план ", score(next)))),
       now != null && h("div", {class: "bar", role: "img", "aria-label": `Зараз ${score(now)}, після плану ${score(next)}`}, h("i", {style: {width: now + "%"}}), h("i", {class: "next", style: {width: Math.max(0, next - now) + "%"}})));
-    const act = ids => ids.map(id => issues.find(issue => issue.id === id)?.act).filter(Boolean).slice(0, 2).join(", ") || "";
+    const act = ids => [...new Set(ids.map(id => board.items.find(item => item.ids.includes(id))?.act))].filter(Boolean).slice(0, 2).join(", ");
     const of = name => issues.filter(issue => data.plan.some(item => item.id === issue.id && item.state === name)).map(issue => issue.id);
     const lines = [];
     if (state.fixed) lines.push(["medium", `Час перевірити: ${plan.fixes(state.fixed)}`, act(of("fixed"))]);
     if (state.left) lines.push(["high", `Ще не закрито: ${plan.fixes(state.left)}`, act(of("left"))]);
     if (state.todo || state.unverified) lines.push(["low", `У роботі: ${plan.fixes((state.todo || 0) + (state.unverified || 0))}`, act([...of("todo"), ...of("unverified")])]);
-    const taken = new Set(data.plan.filter(item => item.state !== "confirmed").map(item => item.id));
-    for (const issue of issues.filter(item => !item.review && !taken.has(item.id)).slice(0, 3 - lines.length)) lines.push([issue.priority, lines.length && taken.size ? `Далі: ${issue.act.charAt(0).toLocaleLowerCase("uk")}${issue.act.slice(1)}` : issue.act, plan.meta(issue)]);
+    for (const item of free.slice(0, 3 - lines.length)) lines.push([item.priority, board.groups.fresh.includes(item) ? `Нове: ${plan.lower(item.act)}` : working.length ? `Далі: ${plan.lower(item.act)}` : item.act, plan.where(item)]);
     if (!lines.length) lines.push(["good", "Проблем не знайдено", "Повторіть аудит після змін на сайті"]);
     const stage = state.fixed || state.left || state.todo || state.unverified ? "#work" : "";
     right.append(h("ul", null, lines.map(([tone, title, about]) => h("li", null, h("i", {class: "dot " + tone}), h("span", null, h("b", null, title), about && h("small", null, about))))),
@@ -175,7 +175,7 @@
 
   async function start() {
     await ready;
-    const [schema, data] = await Promise.all([api("/api/schema"), api("/api/sites")]);
+    const [schema, data] = await Promise.all([api("/api/schema"), window.seo.sites()]);
     const forms = document.querySelectorAll("[data-audit-form]");
     const first = !data.sites.length;
     document.body.classList.toggle("wide", first);
@@ -190,6 +190,7 @@
     if (current) { $("resume-section").hidden = false; currentCard(current).catch(fail); }
     if (rest.length) {
       $("sites-section").hidden = false;
+      if (!current) $("sites-section").querySelector("h2").textContent = "Сайти";
       const show = all => { $("sites").replaceChildren(...rest.slice(0, all ? rest.length : 8).map(siteRow)); $("sites-more").hidden = all || rest.length <= 8; };
       $("sites-more").textContent = `Показати всі ${number(rest.length)}`;
       $("sites-more").onclick = () => show(true);

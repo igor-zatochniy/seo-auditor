@@ -97,10 +97,10 @@ window.seoOpportunities = {
     $("impact-baseline").onchange=invalidateImpact;
     $("impact-compare").onclick=safe(async()=>{const baseline=$("impact-baseline").value;if(!baseline)return;const g=++impactGeneration;const result=await api(`/api/geo/reports/${reportID}/impact?baseline=${encodeURIComponent(baseline)}`);if(g!==impactGeneration)return;impact=result.items;impactPage=0;impactTable();$("impact-meta").textContent=`${result.baseline.model} → ${result.current.model} · ${result.same_model?"Одна версія моделі":"Різні версії — числове порівняння вимкнено"}. Спостереження не доводять причинного ефекту рекомендацій.`;});
     function chart(points) {
-      const canvas=$("impact-chart"),ctx=canvas.getContext("2d");if(!ctx)return;const w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);ctx.font="14px sans-serif";ctx.fillStyle="#52717b";
+      const canvas=$("impact-chart"),ctx=canvas.getContext("2d");if(!ctx)return;const w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);ctx.font="14px sans-serif";const tone=name=>getComputedStyle(canvas).getPropertyValue(name).trim();ctx.fillStyle=tone("--muted");
       const values=points.filter(p=>p.impressions!=null);if(!values.length){ctx.fillText("Немає числових AI-спостережень для вибраної області",20,40);return;}
       const maximum=Math.max(1,...values.map(p=>p.impressions)),step=(w-60)/Math.max(points.length,1);ctx.fillText(`${maximum.toLocaleString("uk-UA")} показів`,10,20);
-      points.forEach((p,i)=>{const x=45+i*step;if(p.impressions==null){ctx.fillStyle="#84959b";ctx.fillText("?",x,h-25);return;}const height=Math.max(2,(h-60)*p.impressions/maximum);ctx.fillStyle=p.overlaps_previous?"#b17d2d":"#007d88";ctx.fillRect(x,h-30-height,Math.max(2,step-6),height);});
+      points.forEach((p,i)=>{const x=45+i*step;if(p.impressions==null){ctx.fillStyle=tone("--muted");ctx.fillText("?",x,h-25);return;}const height=Math.max(2,(h-60)*p.impressions/maximum);ctx.fillStyle=tone(p.overlaps_previous?"--amber-fill":"--accent");ctx.fillRect(x,h-30-height,Math.max(2,step-6),height);});
     }
     function invalidateSeries() {
       chartGeneration++;chart([]);empty("impact-series-table","Оновіть графік для поточної цілі та вибраної області",4);$("impact-series-status").textContent="Дані графіка потребують оновлення.";return chartGeneration;

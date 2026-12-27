@@ -1,7 +1,7 @@
 "use strict";
 // Швидкі команди (Ctrl K): сторінки програми, сайти та дії відкритої сторінки.
 (() => {
-  const {h, api, icon} = window.seo;
+  const {h, icon} = window.seo;
   const places = [["Перевірити новий сайт", "/"], ["Моніторинг", "/monitoring"], ["AI-видимість", "/geo"], ["Журнали ботів", "/bots"], ["Історія аудитів", "/audits"]];
   const go = path => () => location.assign(path);
   let sites, provider = () => [];
@@ -48,7 +48,7 @@
     document.body.append(dialog);
     dialog.showModal();
     draw();
-    if (!sites) { try { sites = (await api("/api/sites")).sites.filter(site => site.latest || site.active); if (dialog.open) draw(); } catch {} }
+    if (!sites) { try { sites = (await window.seo.sites()).sites.filter(site => site.latest || site.active); if (dialog.open) draw(); } catch {} }
   }
   document.addEventListener("keydown", event => {
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === "KeyK") { event.preventDefault(); open(); }

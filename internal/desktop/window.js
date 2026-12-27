@@ -26,20 +26,20 @@
     box.id = "saved-file";
     box.setAttribute("role", "status");
     box.style.cssText = "position:fixed;right:24px;bottom:24px;z-index:9999;max-width:min(460px,calc(100vw - 48px));padding:18px 20px;"
-      + "border-radius:10px;background:#1c1b20;color:#fff;box-shadow:0 12px 40px #0006;overflow-wrap:anywhere";
+      + "border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);color:var(--ink);box-shadow:0 12px 40px var(--shadow);overflow-wrap:anywhere";
     const title = document.createElement("strong");
     title.textContent = "Файл збережено";
     const name = document.createElement("div");
     name.textContent = event.detail;
-    name.style.cssText = "margin:4px 0 14px;color:#c4c0cc";
+    name.style.cssText = "margin:4px 0 14px;color:var(--soft)";
     const actions = document.createElement("div");
     actions.style.cssText = "display:flex;flex-wrap:wrap;gap:10px";
     box.append(title, name, actions);
-    for (const [label, action] of [["Відкрити", "open-saved"], ["Показати в теці", "show-saved"]]) {
+    for (const [label, action, look] of [["Відкрити", "open-saved", "primary"], ["Показати в теці", "show-saved", ""]]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
-      button.style.cssText = "background:#a9d3ff;border-color:#a9d3ff;color:#1c1b20";
+      button.className = look;
       button.onclick = () => { tell(action); box.remove(); };
       actions.append(button);
     }

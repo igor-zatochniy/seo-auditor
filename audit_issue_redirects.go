@@ -179,6 +179,16 @@ func redirectChainRows(ctx context.Context, q reportQuerier, id string, visit fu
 		if start.HTTP != nil {
 			row.HTTP = fmt.Sprint(*start.HTTP)
 		}
+		for _, step := range route.Steps {
+			hop := probeHop{URL: step.URL}
+			if step.HTTP != nil {
+				hop.Status = *step.HTTP
+			}
+			row.Route = append(row.Route, hop)
+		}
+		if route.State == "not_audited" {
+			row.Route = append(row.Route, probeHop{URL: route.Destination})
+		}
 		if route.broken() || route.endless() {
 			row.Priority = issueCritical
 		}

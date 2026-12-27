@@ -328,6 +328,8 @@ type auditIssueRow struct {
 	// скільки їх усього, коли перелік неповний.
 	Pages []int64
 	Reach int
+	// Route — куди веде адреса: сама вона й наступні зупинки з кодами відповідей.
+	Route []probeHop
 }
 
 func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue auditIssue, visit func(auditIssueRow) error) error {
@@ -353,7 +355,8 @@ func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue audit
 	if priority == "" {
 		priority = "NULL"
 	}
-	rows, err := q.Query(ctx, `SELECT r.target_id,r.safe_url,r.status_code,LEFT(COALESCE((`+issue.evidence+`)::TEXT,''),2000),COALESCE((`+priority+`)::TEXT,'`+issue.Priority+`')
+	rows, err := q.Query(ctx, `SELECT r.target_id,r.safe_url,r.status_code,LEFT(COALESCE((`+issue.evidence+`)::TEXT,''),2000),COALESCE((`+priority+`)::TEXT,'`+issue.Priority+`'),
+		CASE WHEN r.scan_status='redirect' THEN COALESCE(r.redirect_url,'') ELSE '' END
 		FROM audit_results r LEFT JOIN audit_site_nodes n ON n.run_id=r.run_id AND n.target_id=r.target_id
 		LEFT JOIN audit_site_crawls sc ON sc.run_id=r.run_id
 		WHERE r.run_id=$1 AND (`+issue.where+`) ORDER BY `+issue.order+`r.target_id`, id)
@@ -364,7 +367,8 @@ func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue audit
 	for rows.Next() {
 		var row auditIssueRow
 		var code *int
-		if err = rows.Scan(&row.TargetID, &row.URL, &code, &row.Evidence, &row.Priority); err != nil {
+		var next string
+		if err = rows.Scan(&row.TargetID, &row.URL, &code, &row.Evidence, &row.Priority, &next); err != nil {
 			return fmt.Errorf("scan audit issue %s: %w", issue.Key, err)
 		}
 		row.URL, row.Evidence = redactURL(row.URL), redactText(row.Evidence)
@@ -373,6 +377,9 @@ func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue audit
 		}
 		if code != nil {
 			row.HTTP = strconv.Itoa(*code)
+		}
+		if next != "" {
+			row.Route = []probeHop{{URL: row.URL}, {URL: next}}
 		}
 		if !issue.has(row.Priority) {
 			return fmt.Errorf("audit issue %s: unexpected priority %q", issue.Key, row.Priority)

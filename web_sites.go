@@ -25,6 +25,7 @@ type siteRun struct {
 	Pages    int       `json:"pages"`
 	Problems int       `json:"problems"`
 	Serious  int       `json:"serious"`
+	fresh    []string
 }
 
 type siteCard struct {
@@ -36,13 +37,15 @@ type siteCard struct {
 	Active *siteRun       `json:"active,omitempty"`
 	Scores []siteRun      `json:"scores"`
 	Plan   map[string]int `json:"plan,omitempty"`
+	// Fresh — останній аудит знайшов нове, і його ще не взяли в роботу.
+	Fresh bool `json:"fresh,omitempty"`
 }
 
 // sites складає перелік сайтів з останніх аудитів. Оцінку бере готову: вона
 // рахується після кожного аудиту, а не під час відкриття головної сторінки.
 func (s *webServer) sites(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	rows, err := s.pool.Query(ctx, `SELECT r.id::TEXT,r.status,r.started_at,r.total_urls,s.run_id IS NOT NULL,COALESCE(s.origin,''),o.site_key,COALESCE(o.label,''),o.score,COALESCE(o.pages,0),COALESCE(o.problems,0),COALESCE(o.serious,0),
+	rows, err := s.pool.Query(ctx, `SELECT r.id::TEXT,r.status,r.started_at,r.total_urls,s.run_id IS NOT NULL,COALESCE(s.origin,''),o.site_key,COALESCE(o.label,''),o.score,COALESCE(o.pages,0),COALESCE(o.problems,0),COALESCE(o.serious,0),COALESCE(o.fresh,'{}'),
 		CASE WHEN s.run_id IS NULL AND o.run_id IS NULL THEN COALESCE((SELECT x.safe_url FROM audit_results x WHERE x.run_id=r.id ORDER BY x.target_id LIMIT 1),'') ELSE '' END
 		FROM audit_runs r LEFT JOIN audit_site_crawls s ON s.run_id=r.id LEFT JOIN audit_overviews o ON o.run_id=r.id
 		WHERE NOT EXISTS(SELECT 1 FROM audit_rechecks c WHERE c.run_id=r.id) ORDER BY r.started_at DESC,r.id DESC LIMIT $1`, siteListRuns)
@@ -57,7 +60,7 @@ func (s *webServer) sites(w http.ResponseWriter, r *http.Request) {
 	var site bool
 	var origin, label, first string
 	var key *string
-	if _, err = pgx.ForEachRow(rows, []any{&run.ID, &run.Status, &run.At, &urls, &site, &origin, &key, &label, &run.Score, &run.Pages, &run.Problems, &run.Serious, &first}, func() error {
+	if _, err = pgx.ForEachRow(rows, []any{&run.ID, &run.Status, &run.At, &urls, &site, &origin, &key, &label, &run.Score, &run.Pages, &run.Problems, &run.Serious, &run.fresh, &first}, func() error {
 		total++
 		card := siteCard{Mode: "list", Label: label, Scores: []siteRun{}}
 		switch {
@@ -103,20 +106,27 @@ func (s *webServer) sites(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, card := range order {
 		slices.Reverse(card.Scores)
+		card.Fresh = card.Latest != nil && len(card.Latest.fresh) > 0
 	}
-	rows, err = s.pool.Query(ctx, `SELECT site_key,state,COUNT(*)::INT FROM site_plan_items GROUP BY 1,2`)
+	rows, err = s.pool.Query(ctx, `SELECT site_key,issue_id,state,changed_at FROM site_plan_items`)
 	if err != nil {
 		webDBError(w, err)
 		return
 	}
-	var state string
-	var count int
-	if _, err = pgx.ForEachRow(rows, []any{&key, &state, &count}, func() error {
-		if card := found[*key]; card != nil {
-			if card.Plan == nil {
-				card.Plan = map[string]int{}
-			}
-			card.Plan[state] = count
+	var issue, state string
+	var changed time.Time
+	if _, err = pgx.ForEachRow(rows, []any{&key, &issue, &state, &changed}, func() error {
+		card := found[*key]
+		if card == nil {
+			return nil
+		}
+		if card.Plan == nil {
+			card.Plan = map[string]int{}
+		}
+		card.Plan[state]++
+		if card.Latest != nil && handled(state, changed, card.Latest.At) {
+			card.Latest.fresh = slices.DeleteFunc(card.Latest.fresh, func(id string) bool { return id == issue })
+			card.Fresh = len(card.Latest.fresh) > 0
 		}
 		return nil
 	}); err != nil {
@@ -124,6 +134,12 @@ func (s *webServer) sites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeWebJSON(w, 200, map[string]any{"sites": order, "audits": total})
+}
+
+// handled каже, чи людина вже вирішила, що робити з новою знахідкою аудиту audited.
+// Рішення «не критично» зі старішого аудиту про нове ще нічого не каже.
+func handled(state string, changed, audited time.Time) bool {
+	return state != planConfirmed && (state != planIgnored || changed.After(audited))
 }
 
 // historyRun доповнює запис історії назвою сайту та оцінкою.
@@ -433,7 +449,7 @@ func (s *webServer) compareAudits(ctx context.Context, id, with string) (map[str
 	var rechecked bool
 	var taken *string
 	if err = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM audit_rechecks WHERE parent_run_id=$1 AND result IS NOT NULL),
-		(SELECT p.taken_run_id::TEXT FROM site_plan_items p JOIN audit_runs a ON a.id=p.taken_run_id WHERE p.site_key=$2 ORDER BY a.started_at LIMIT 1)`, id, after.SiteKey).Scan(&rechecked, &taken); err != nil {
+		(SELECT p.taken_run_id::TEXT FROM site_plan_items p JOIN audit_runs a ON a.id=p.taken_run_id WHERE p.site_key=$2 AND p.state<>'ignored' ORDER BY a.started_at LIMIT 1)`, id, after.SiteKey).Scan(&rechecked, &taken); err != nil {
 		return nil, err
 	}
 	raw, err := s.loadOverview(ctx, id)

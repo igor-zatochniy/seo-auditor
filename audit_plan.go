@@ -22,6 +22,7 @@ const (
 	planLeft       = "left"
 	planConfirmed  = "confirmed"
 	planUnverified = "unverified"
+	planIgnored    = "ignored"
 
 	// Окремо перевіряємо лише невелику частину сайту: інакше швидше й точніше пройти його весь.
 	quickCheckPages = 300
@@ -70,7 +71,11 @@ func (s *webServer) afterAudit(ctx context.Context, id string) {
 	} else if parent != "" {
 		return
 	}
-	if _, err := s.loadOverview(ctx, id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	overview, err := s.loadOverview(ctx, id)
+	if err == nil {
+		err = s.markFresh(ctx, id, overview)
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		slog.Error("Не вдалося підготувати підсумок аудиту", "run_id", id, "error", sanitizeError(err))
 	}
 }
@@ -78,27 +83,45 @@ func (s *webServer) afterAudit(ctx context.Context, id string) {
 // fillOverviews рахує оцінку аудитів, зроблених попередньою версією програми:
 // по два останні на сайт, щоб головна сторінка показала і стан, і зміну.
 func (s *webServer) fillOverviews(ctx context.Context) {
-	rows, err := s.pool.Query(ctx, `SELECT id FROM (SELECT r.id::TEXT id,r.started_at,ROW_NUMBER() OVER(PARTITION BY s.origin ORDER BY r.started_at DESC) position
-		FROM audit_runs r JOIN audit_site_crawls s ON s.run_id=r.id WHERE r.status IN ('completed','completed_with_errors')) x
+	rows, err := s.pool.Query(ctx, `SELECT id,position=1 AND NOT compared FROM (SELECT r.id::TEXT id,r.started_at,o.fresh IS NOT NULL compared,ROW_NUMBER() OVER(PARTITION BY s.origin ORDER BY r.started_at DESC) position
+		FROM audit_runs r JOIN audit_site_crawls s ON s.run_id=r.id LEFT JOIN audit_overviews o ON o.run_id=r.id WHERE r.status IN ('completed','completed_with_errors')) x
 		WHERE position<=2 ORDER BY position,started_at DESC LIMIT 60`)
 	if err != nil {
 		return
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var ids, unmarked []string
+	var id string
+	var mark bool
+	if _, err = pgx.ForEachRow(rows, []any{&id, &mark}, func() error {
+		ids = append(ids, id)
+		if mark {
+			unmarked = append(unmarked, id)
+		}
+		return nil
+	}); err != nil {
 		return
 	}
-	for _, id := range ids {
-		if ctx.Err() != nil {
-			return
+	prepare := func(id string, mark bool) {
+		ctx, cancel := context.WithTimeout(ctx, s.cfg.ReportExportTimeout)
+		defer cancel()
+		overview, err := s.loadOverview(ctx, id)
+		if err == nil && mark {
+			err = s.markFresh(ctx, id, overview)
 		}
-		func() {
-			ctx, cancel := context.WithTimeout(ctx, s.cfg.ReportExportTimeout)
-			defer cancel()
-			if _, err := s.loadOverview(ctx, id); err != nil && ctx.Err() == nil {
-				slog.Warn("Не вдалося підготувати підсумок старого аудиту", "run_id", id, "error", sanitizeError(err))
-			}
-		}()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Не вдалося підготувати підсумок старого аудиту", "run_id", id, "error", sanitizeError(err))
+		}
+	}
+	for _, id := range ids {
+		if ctx.Err() == nil {
+			prepare(id, false)
+		}
+	}
+	// Нове видно лише тоді, коли готові обидва підсумки: останній і попередній.
+	for _, id := range unmarked {
+		if ctx.Err() == nil {
+			prepare(id, true)
+		}
 	}
 }
 
@@ -133,7 +156,7 @@ func confirmPlan(ctx context.Context, tx pgx.Tx, run webRun, overview *siteOverv
 		return err
 	}
 	for _, item := range items {
-		if !item.ChangedAt.Before(run.StartedAt) {
+		if item.State == planIgnored || !item.ChangedAt.Before(run.StartedAt) {
 			continue
 		}
 		state, left, reason := overview.verdict(item)
@@ -197,6 +220,8 @@ type recheckResult struct {
 	Pages  []int64       `json:"pages,omitempty"`
 	Rows   []overviewRow `json:"rows,omitempty"`
 	Reason string        `json:"reason,omitempty"`
+	// Snippet — вигляд у Google однієї зі сторінок, де проблема лишилася.
+	Snippet *issueSnippet `json:"snippet,omitempty"`
 }
 
 // finishRecheck звіряє перевірені окремо сторінки з основним аудитом. Повертає
@@ -313,6 +338,20 @@ func compareRecheck(ctx context.Context, tx pgx.Tx, id, parent string, overview 
 		}
 		results[name] = result
 	}
+	var left []overviewIssue
+	for name, result := range results {
+		if result.State == planLeft {
+			left = append(left, overviewIssue{ID: name, Key: overview.issue(name).Key, Count: len(result.Rows), Rows: result.Rows})
+		}
+	}
+	if err = describeSnippets(ctx, tx, id, left); err != nil {
+		return nil, err
+	}
+	for _, issue := range left {
+		result := results[issue.ID]
+		result.Snippet = issue.Snippet
+		results[issue.ID] = result
+	}
 	return results, nil
 }
 
@@ -352,9 +391,14 @@ func applyRechecks(ctx context.Context, q reportQuerier, id string, overview *si
 			issue.Share = pageShare(affected, base)
 			issue.Points, issue.Once = issuePoints(issue.Key, issue.Priority, issue.Share), ""
 			issue.Rows = issue.Rows[:min(len(issue.Rows), overviewRows)]
-			advice := issueAdvices[issue.Key]
-			if len(issue.Rows) > 0 {
-				issue.Act = advice.action(issue.Count, issue.Rows[0].URL, issue.Review)
+			if _, visible := snippetFields[issue.Key]; visible {
+				issue.setSnippet(result.Snippet)
+			} else if len(issue.Rows) > 0 {
+				issue.Act = issueAdvices[issue.Key].action(issue.Count, issue.Rows[0].URL, issue.Review)
+			}
+			if issue.Route != nil && len(issue.Rows) > 0 {
+				row := issue.Rows[0]
+				issue.Route = describeRoute(issue.Key, auditIssueRow{TargetID: row.Page, URL: row.URL, HTTP: row.HTTP, Evidence: row.Found}, len(base))
 			}
 		}
 	}
@@ -423,7 +467,12 @@ func (s *webServer) overview(w http.ResponseWriter, r *http.Request) {
 		webDBError(w, err)
 		return
 	}
-	writeWebJSON(w, 200, map[string]any{"run": run, "overview": overview, "plan": plan, "checking": checking, "newer": newer, "weights": scoreWeights})
+	since, err := s.sincePrevious(ctx, id, overview)
+	if err != nil {
+		webDBError(w, err)
+		return
+	}
+	writeWebJSON(w, 200, map[string]any{"run": run, "overview": overview, "plan": plan, "since": since, "checking": checking, "newer": newer, "weights": scoreWeights})
 }
 
 func (s *webServer) savePlan(w http.ResponseWriter, r *http.Request) {
@@ -471,19 +520,19 @@ func (s *webServer) savePlan(w http.ResponseWriter, r *http.Request) {
 			_, err = tx.Exec(ctx, `UPDATE site_plan_items SET note=$3 WHERE site_key=$1 AND issue_id=$2`, overview.SiteKey, item.ID, *item.Note)
 		case "none":
 			_, err = tx.Exec(ctx, `DELETE FROM site_plan_items WHERE site_key=$1 AND issue_id=$2`, overview.SiteKey, item.ID)
-		case planTodo, planFixed:
+		case planTodo, planFixed, planIgnored:
 			if issue == nil {
 				writeWebError(w, 409, "issue_gone", "Цієї проблеми в аудиті вже немає. Оновіть сторінку")
 				return
 			}
 			_, err = tx.Exec(ctx, `INSERT INTO site_plan_items(site_key,issue_id,state,note,pages,taken_run_id) VALUES($1,$2,$3,COALESCE($4,''),$5,$6)
 				ON CONFLICT(site_key,issue_id) DO UPDATE SET state=EXCLUDED.state,note=COALESCE($4,site_plan_items.note),reason='',changed_at=CURRENT_TIMESTAMP,
-				 pages=CASE WHEN site_plan_items.state='confirmed' THEN EXCLUDED.pages ELSE site_plan_items.pages END,
-				 taken_run_id=CASE WHEN site_plan_items.state='confirmed' THEN EXCLUDED.taken_run_id ELSE COALESCE(site_plan_items.taken_run_id,EXCLUDED.taken_run_id) END,
-				 taken_at=CASE WHEN site_plan_items.state='confirmed' THEN CURRENT_TIMESTAMP ELSE site_plan_items.taken_at END`,
+				 pages=CASE WHEN site_plan_items.state IN ('confirmed','ignored') THEN EXCLUDED.pages ELSE site_plan_items.pages END,
+				 taken_run_id=CASE WHEN site_plan_items.state IN ('confirmed','ignored') THEN EXCLUDED.taken_run_id ELSE COALESCE(site_plan_items.taken_run_id,EXCLUDED.taken_run_id) END,
+				 taken_at=CASE WHEN site_plan_items.state IN ('confirmed','ignored') THEN CURRENT_TIMESTAMP ELSE site_plan_items.taken_at END`,
 				overview.SiteKey, item.ID, item.State, item.Note, max(issue.Pages, issue.Count), id)
 		default:
-			writeWebError(w, 400, "invalid_state", "Стан правки: todo, fixed або none")
+			writeWebError(w, 400, "invalid_state", "Стан правки: todo, fixed, ignored або none")
 			return
 		}
 		if err != nil {

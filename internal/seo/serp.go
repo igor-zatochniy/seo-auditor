@@ -86,6 +86,34 @@ func (c *serpWidthCounter) Width() *int {
 	return &width
 }
 
+// MeasureTitle рахує ширину title так само, як аудит, і каже, скільки байтів
+// тексту поміщається в limit пікселів.
+func MeasureTitle(text string, limit int) (width, fits int) { return measureSERP(text, 20, limit) }
+
+// MeasureDescription — те саме для meta description.
+func MeasureDescription(text string, limit int) (width, fits int) {
+	return measureSERP(text, 14, limit)
+}
+
+func measureSERP(text string, pixels, limit int) (width, fits int) {
+	counter := serpWidthCounter{pixels: pixels}
+	inside := true
+	for at := 0; at < len(text); {
+		_, size := utf8.DecodeRuneInString(text[at:])
+		counter.Write([]byte(text[at : at+size]))
+		at += size
+		reached := counter.Width()
+		if reached == nil {
+			return 0, len(text)
+		}
+		width = *reached
+		if inside = inside && width <= limit; inside {
+			fits = at
+		}
+	}
+	return width, fits
+}
+
 // Коротший title займає менш як третину рядка видачі: зазвичай це одне-два слова.
 const minTitleWidthPX = 200
 

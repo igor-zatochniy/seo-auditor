@@ -2,7 +2,7 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const plan = require("../static/plan.js");
 
-const issue = (id, points, extra = {}) => ({id, key: id, act: "Дія " + id, why: "Бо", fix: "Зробіть", want: "добре", points, priority: "medium", count: 1, pages: 1, rows: [], targets: [], main: false, ...extra});
+const issue = (id, points, extra = {}) => ({id, key: id, act: "Дія " + id, why: "Бо", fix: "Зробіть", want: "добре", points, priority: "medium", count: 1, pages: 1, rows: [], targets: [], title: "Проблема " + id, share: 0, ...extra});
 
 test("the forecast is the score of what is left", () => {
   const issues = [issue("a", 10), issue("b", 5.5), issue("c", 0.04)];
@@ -14,11 +14,58 @@ test("the forecast is the score of what is left", () => {
   assert.equal(plan.gain(0), "");
 });
 
-test("presets skip findings that only ask about the intent", () => {
-  const issues = [issue("template", 5, {once: "template", main: true}), issue("high", 1, {priority: "high", main: true}), issue("low", 1, {priority: "low", once: "setting"}), issue("noindex-low", 0, {priority: "low", review: true})];
-  assert.deepEqual(plan.presets(issues).map(item => [item.id, item.ids, item.label]), [["quick", ["template"], "1 швидка"], ["main", ["template", "high"], "2 головні"], ["all", ["template", "high", "low"], "Усі 3"]]);
-  assert.deepEqual(plan.presets([issue("one", 1, {priority: "high", main: true})]).map(item => item.label), ["1 головна"]);
-  assert.deepEqual(plan.presets([issue("x", 0, {review: true})]), []);
+const plans = states => new Map(Object.entries(states).map(([id, state]) => [id, typeof state === "string" ? {id, state, changed_at: "2026-11-02T10:00:00Z"} : {id, ...state}]));
+const names = groups => Object.fromEntries(Object.entries(groups).filter(([, items]) => items.length).map(([key, items]) => [key, items.map(item => item.id)]));
+
+test("the plan starts with what matters and folds the rest", () => {
+  const issues = [issue("sitemap", 7, {priority: "critical"}), issue("chain", 0.4, {priority: "high"}), issue("viewport", 5), issue("wide", 1.5, {priority: "low", count: 300, pages: 300}), issue("alt", 0.3), issue("tiny", 0.04), issue("noindex-low", 0, {key: "noindex", priority: "low", review: true})];
+  const board = plan.board({issues});
+  assert.deepEqual(names(board.groups), {hot: ["sitemap"], best: ["viewport", "wide"], spot: ["chain"], small: ["alt", "tiny"], review: ["noindex-review"]});
+  assert.deepEqual(plan.starters(board.groups), ["sitemap", "viewport", "wide", "chain"]);
+  assert.deepEqual(plan.order(board.groups).length, 6);
+  // Багато сторінок або багато балів роблять важливу проблему серйозною, поодинокий випадок лишається точковим.
+  assert.deepEqual(names(plan.board({issues: [issue("many", 0.5, {priority: "high", pages: 10}), issue("few", 0.5, {priority: "high", pages: 9})]}).groups), {hot: ["many"], spot: ["few"]});
+  const {title, about} = plan.headline({now: 86, after: 99.9, picked: plan.order(board.groups).slice(0, 4), groups: board.groups});
+  assert.deepEqual([title, about], ["4 правки піднімуть оцінку з 86 до 99", "Це 98% можливих балів. Решта дрібниці."]);
+  assert.equal(plan.headline({now: 86, after: 86, picked: [], groups: board.groups}).title, "Виберіть, що виправите");
+  assert.equal(plan.headline({now: 60, working: 80, after: 90, picked: board.groups.hot, groups: board.groups}).title, "Ще 1 правка підніме оцінку з 80 до 90");
+  assert.equal(plan.headline({now: 98, after: 99.8, partial: true, picked: board.groups.best, groups: {...board.groups, hot: []}}).title, "2 правки піднімуть оцінку з 98 до 99");
+  const calm = plan.board({issues: [issue("wide", 1.5), issue("alt", 0.3, {priority: "low"})]});
+  assert.deepEqual(plan.headline({now: 98, after: 99.8, picked: calm.groups.best, groups: calm.groups}), {title: "Сайт у порядку", about: "2 правки піднімуть оцінку з 98 до 99."});
+});
+
+test("one check with two levels is one fix, and an intent question stays apart", () => {
+  const issues = [issue("chain-high", 1, {key: "chain", priority: "high", count: 5, pages: 0, rows: [{url: "/b"}], act: "Скоротити"}), issue("chain", 2, {priority: "critical", count: 2, pages: 0, rows: [{url: "/a"}], act: "Скоротити"}),
+    issue("noindex", 4, {priority: "high", targets: [1, 2], pages: 2}), issue("noindex-low", 0, {key: "noindex", priority: "low", review: true})];
+  const items = plan.merge(issues), chain = items.find(item => item.id === "chain");
+  assert.deepEqual(items.map(item => item.id), ["noindex", "chain", "noindex-review"]);
+  assert.deepEqual([chain.ids, chain.priority, chain.count, chain.points, chain.rows.map(row => row.url)], [["chain-high", "chain"], "critical", 7, 3, ["/a", "/b"]]);
+  assert.equal(plan.board({issues, plan: plans({"chain-high": "todo"})}).working[0].id, "chain");
+});
+
+const gone = {count: 14, issues: ["broken_links", "sitemap_errors"], sitemap: true, linked: 3, rows: [{page: 1, url: "https://shop.test/a", http: "404"}]};
+test("what is new since the previous audit comes first as one fix", () => {
+  const issues = [issue("broken_links", 0.2, {priority: "high", count: 14}), issue("sitemap_errors", 0.1, {priority: "critical", count: 15}), issue("title_missing", 1, {priority: "high", count: 5, title: "Немає title"}), issue("viewport", 5)];
+  const since = {fresh: {broken_links: 14, sitemap_errors: 14, title_missing: 2}, gone, closed: 68}, board = plan.board({issues, since, started: "2026-12-01T10:00:00Z"});
+  assert.deepEqual(names(board.groups), {fresh: ["gone", "title_missing"], best: ["viewport"]});
+  assert.deepEqual(plan.starters(board.groups), ["gone", "title_missing"]);
+  const [lost, title] = board.groups.fresh;
+  assert.deepEqual([lost.ids, lost.act, plan.where(lost), plan.where(title)], [["broken_links", "sitemap_errors"], "Повернути 14 сторінок або поставити 301", "14 сторінок", "нових 2 із 5"]);
+  assert.equal(lost.why, "Минулого разу вони відкривалися, а тепер відповідають 404. Вони є в sitemap, і на них ведуть посилання.");
+  assert.deepEqual(plan.headline({now: 90, after: 91, picked: board.groups.fresh, groups: board.groups, since, date: "01.12.2026"}), {title: "14 сторінок перестали відкриватися", about: "Порівняно з аудитом 01.12.2026. Закрито 68 зауважень."});
+  assert.equal(plan.headline({now: 90, after: 91, picked: [], groups: {...board.groups, fresh: [title]}, since: {closed: 0}, date: "01.12.2026"}).title, "Нове: немає title");
+  // У роботі це теж одна правка, а не дві.
+  const working = plan.board({issues, since, plan: plans({broken_links: "todo", sitemap_errors: "fixed", viewport: "todo"}), started: "2026-12-01T10:00:00Z"});
+  assert.deepEqual([working.working.map(item => item.id), names(working.groups)], [["gone", "viewport"], {fresh: ["title_missing"]}]);
+});
+
+test("a dismissed finding stays away until something new appears in it", () => {
+  const issues = [issue("title_missing", 1, {priority: "high", count: 5}), issue("noindex-low", 0, {key: "noindex", priority: "low", review: true})], said = plans({title_missing: "ignored", "noindex-low": "ignored"});
+  assert.deepEqual(names(plan.board({issues, plan: said, started: "2026-12-01T10:00:00Z"}).groups), {off: ["title_missing", "noindex-review"]});
+  const since = {fresh: {title_missing: 1}, closed: 0};
+  assert.deepEqual(names(plan.board({issues, plan: said, since, started: "2026-12-01T10:00:00Z"}).groups), {fresh: ["title_missing"], off: ["noindex-review"]});
+  assert.deepEqual(names(plan.board({issues, plan: said, since, started: "2026-11-01T10:00:00Z"}).groups), {off: ["title_missing", "noindex-review"]});
+  assert.deepEqual(names(plan.board({issues, plan: plans({title_missing: "confirmed"})}).groups), {spot: ["title_missing"], review: ["noindex-review"]});
 });
 
 test("the map keeps every page and shows the worst problem of a square", () => {
@@ -47,6 +94,9 @@ test("a task tells the worker what is wrong, what to do and where", () => {
   const text = plan.task("shop.test", [issue("broken_links", 2, {act: "Прибрати посилання", count: 30, rows}), issue("title_missing", 1, {now: "<title> порожній", rows: [{url: "https://shop.test/a"}]})], {title_missing: "Спитати маркетолога"});
   for (const part of ["Правки для сайту shop.test", "1. Прибрати посилання", "Зараз: /чай/0 → 404", "та ще 10", "2. Дія title_missing", "Зараз: <title> порожній", "Нотатка: Спитати маркетолога", "- https://shop.test/a"]) assert.ok(text.includes(part), part);
   assert.equal(plan.firstLine({key: "sitemap_errors", rows: [{url: "https://shop.test/x", found: "Закрита від індексації\nдеталі"}]}), "/x: закрита від індексації");
+  const template = plan.task("shop.test", [issue("title_wide", 1, {snippet: {template: true, tails: [{text: "| Купити в Києві", pages: 21}]}})]);
+  assert.ok(template.includes("Однаковий кінець:\n- | Купити в Києві (21 сторінка)"), template);
+  assert.equal(plan.firstLine({key: "security_headers", rows: [{url: "/", found: "Немає HSTS — захист\nдеталі"}, {url: "/", found: "Немає CSP — інше"}]}), "Немає HSTS, CSP");
   const twin = {url: "http://www.shop.test/", http: "200", found: "Основна версія: https://www.shop.test\nСторінка відкривається без редиректу.\n• http://www.shop.test/ (200)"};
   assert.equal(plan.firstLine({key: "host_variants", rows: [twin]}), "http://www.shop.test/ → 200");
   assert.equal(plan.firstLine({key: "host_variants", rows: [{...twin, http: ""}]}), "http://www.shop.test/: Сторінка відкривається без редиректу.");

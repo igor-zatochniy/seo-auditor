@@ -18,13 +18,12 @@ import (
 
 const (
 	// overviewVersion змінюється разом із формулою, перевірками або форматом підсумку.
-	overviewVersion     = 2
+	overviewVersion     = 3
 	overviewRows        = 50 // прикладів на одну правку; решта є в експорті
 	overviewKeys        = 5000
 	overviewSections    = 9
 	templateShare       = 0.5
 	templatePages       = 8
-	mainFixPoints       = 1.0
 	otherSectionName    = "Інше"
 	overviewNotIndexing = `COALESCE(r.geo_signals->'search'->>'google_indexing','')='blocked'`
 )
@@ -55,7 +54,6 @@ type overviewIssue struct {
 	Points   float64 `json:"points"`
 	// Once — досить однієї правки: у шаблоні або в налаштуваннях сервера.
 	Once   string `json:"once,omitempty"`
-	Main   bool   `json:"main"`
 	Review bool   `json:"review,omitempty"`
 	// Local — проблему доводить сама сторінка, тож її можна перевірити окремо від сайту.
 	Local bool          `json:"local,omitempty"`
@@ -67,6 +65,9 @@ type overviewIssue struct {
 	Outside int `json:"outside,omitempty"`
 	// Site — частку рахує не кількість сторінок, а сама перевірка.
 	Site bool `json:"site,omitempty"`
+	// Route і Snippet показують доказ так, як його бачать люди й боти.
+	Route   *issueRoute   `json:"route,omitempty"`
+	Snippet *issueSnippet `json:"snippet,omitempty"`
 }
 
 type overviewPage struct {
@@ -145,11 +146,17 @@ type issueCollector struct {
 	pages  map[int64]bool
 	mostly int // найбільше сторінок, яких стосується один рядок
 	keys   map[uint32]bool
+	first  auditIssueRow
 }
 
+var evidenceDigits = regexp.MustCompile(`\d+`)
+
+// rowKey впізнає той самий рядок у різних аудитах. Числа в доказі, наприклад
+// кількість посилань, змінюються щоразу, тому їх не враховує.
 func rowKey(row auditIssueRow) uint32 {
 	h := fnv.New32a()
 	line, _, _ := strings.Cut(row.Evidence, "\n")
+	line = evidenceDigits.ReplaceAllString(line, "#")
 	_, _ = h.Write([]byte(row.URL + "\n" + line))
 	return h.Sum32()
 }
@@ -325,6 +332,9 @@ func buildOverview(ctx context.Context, q reportQuerier, run webRun) (*siteOverv
 			overview.Unknown = append(overview.Unknown, check)
 		}
 	}
+	if err = describeSnippets(ctx, q, run.ID, overview.Issues); err != nil {
+		return nil, err
+	}
 	overview.States, overview.FilesPartial = checkTotals(checks), facts.ResourcesState == resourcesStatePartial
 	if c := facts.Coverage; c != nil && c.Partial && !c.nearlyComplete() {
 		overview.Partial = "Перевірено не весь сайт"
@@ -346,11 +356,6 @@ func (o *siteOverview) finish() {
 	rank := map[string]int{}
 	for i, priority := range issuePriorities {
 		rank[priority.Key] = i
-	}
-	for i := range o.Issues {
-		issue := &o.Issues[i]
-		serious := issue.Priority == issueCritical || issue.Priority == issueHigh
-		issue.Main = !issue.Review && (serious || issue.Priority == issueMedium && issue.Once != "" && issue.Points >= mainFixPoints)
 	}
 	// Важливість уже закладено в бали, тому вони й задають порядок роботи.
 	slices.SortStableFunc(o.Issues, func(a, b overviewIssue) int {
@@ -407,6 +412,9 @@ func collectOverviewIssue(ctx context.Context, q reportQuerier, id string, issue
 }
 
 func (c *issueCollector) add(row auditIssueRow) {
+	if c.issue.Count == 0 {
+		c.first = row
+	}
 	c.issue.Count++
 	if len(c.issue.Rows) < overviewRows {
 		c.issue.Rows = append(c.issue.Rows, overviewRow{Page: row.TargetID, URL: row.URL, HTTP: row.HTTP, Found: row.Evidence})
@@ -483,6 +491,7 @@ func (c *issueCollector) finish(issue auditIssue, total int, base, known map[int
 		}
 		slices.Sort(result.Keys)
 	}
+	result.Route = describeRoute(issue.Key, c.first, len(base))
 	return result
 }
 

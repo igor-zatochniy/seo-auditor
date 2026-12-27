@@ -51,7 +51,7 @@ async function fixture() {
     addEventListener(name, fn) { events.set(name, fn); },
     dispatchEvent(event) { events.get(event.type)?.(event); }
   };
-  vm.runInNewContext(source, {window, document:{getElementById:$}, URLSearchParams, setTimeout, clearTimeout, crypto:{randomUUID:()=>"test-decision"}, Event:class {constructor(type) {this.type=type;}}});
+  vm.runInNewContext(source, {window, getComputedStyle: () => ({getPropertyValue: () => ""}), document:{getElementById:$}, URLSearchParams, setTimeout, clearTimeout, crypto:{randomUUID:()=>"test-decision"}, Event:class {constructor(type) {this.type=type;}}});
   await window.seoOpportunities.init({api,el:(tag,text)=>new Element(tag,text == null ? "" : String(text)),reportID:"current",rows:[row],notice:message=>notices.push(message),refreshRows:async()=>{if(failRefresh)throw new Error("Refresh failed");await pendingRefresh;}});
   return {$, requests, notices, events, seriesResult, window, setPendingSeries(promise){pendingSeries=promise;}, setPendingRefresh(promise){pendingRefresh=promise;}, setFailRefresh(){failRefresh=true;}, setTargets(value){targetResponse=value;}, failTargets(){failTargets=true;}};
 }
