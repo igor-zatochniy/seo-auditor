@@ -181,11 +181,11 @@ func TestDeleteAuditStates(t *testing.T) {
 
 	// Скасований аудит ще дописує результати в цьому процесі.
 	finishing := deleteTestRun(t, ctx, pool, cfg, "canceled")
-	s.manager.active = finishing
+	s.manager.active[finishing] = &activeAudit{}
 	if w := deleteTestCall(s, "DELETE", "/api/audits/"+finishing); w.Code != 409 {
 		t.Fatal(w.Code, w.Body)
 	}
-	s.manager.active = ""
+	delete(s.manager.active, finishing)
 
 	resumable := deleteTestRun(t, ctx, pool, cfg, "failed")
 	s.manager.deleting = map[string]bool{resumable: true}

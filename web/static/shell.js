@@ -20,9 +20,13 @@
   // Останній відомий перелік показуємо одразу, щоб меню не стрибало під час переходів.
   try { known = JSON.parse(sessionStorage.getItem(CACHE)) || []; } catch {}
   draw();
-  window.seo.ready.then(window.seo.sites).then(({sites}) => {
-    known = sites.filter(site => (site.latest || site.active) && (site.mode === "site" || !site.key.startsWith("run:"))).slice(0, LIMIT)
+  function show(data) {
+    known = data.sites.filter(site => (site.latest || site.active) && (site.mode === "site" || !site.key.startsWith("run:"))).slice(0, LIMIT)
       .map(site => ({key: site.key, label: site.label, id: (site.active?.status === "running" ? site.active : site.latest || site.active).id, score: site.latest?.score ?? null, fresh: Boolean(site.fresh), running: site.active?.status === "running"}));
     draw();
-  }).catch(() => {});
+    return data;
+  }
+  // Після завершення аудиту перелік застарів і в меню, і на головній сторінці.
+  window.seo.refreshSites = () => { request = null; return window.seo.sites().then(show); };
+  window.seo.ready.then(window.seo.sites).then(show).catch(() => {});
 })();

@@ -157,20 +157,43 @@
         h("button", {type: "button", onclick: guard(async () => { const run2 = await api(base.replace("/audits", "/api/audits") + "/repeat", {}); location.assign("/audits/" + run2.id); })}, "Повний аудит заново")));
   }
 
-  function watch(site) {
-    const run = site.active, bar = h("i"), eta = h("span", {class: "eta"}), title = h("b", null, `Перевіряємо ${site.label}`);
-    $("active").replaceChildren(title, h("div", {class: "bar"}, bar), eta, h("a", {class: "button primary", href: "/audits/" + run.id}, "Показати"));
-    $("active").hidden = false;
+  // Аудитів може бути кілька. Стан питаємо по черзі, щоб не заважати їм самим.
+  function watch(sites) {
+    const rows = sites.map(site => {
+      const bar = h("i"), eta = h("span", {class: "eta"});
+      return {id: site.active.id, bar, eta, node: h("div", {class: "active-audit"}, h("b", null, `Перевіряємо ${site.label}`), h("div", {class: "bar"}, bar), eta, h("a", {class: "button primary", href: "/audits/" + site.active.id}, "Показати"))};
+    });
+    $("active").replaceChildren(...rows.map(row => row.node));
+    $("active").hidden = !rows.length;
     const poll = async () => {
-      try {
-        const p = await api(`/api/audits/${run.id}/progress`);
-        if (p.run.status !== "running") { location.reload(); return; }
-        bar.style.width = p.percentage + "%";
-        eta.textContent = p.remaining_seconds ? `Ще ${span(p.remaining_seconds)}` : `${Math.round(p.percentage)}%`;
-      } catch {}
-      setTimeout(poll, 1500);
+      for (const row of rows) {
+        const p = await api(`/api/audits/${row.id}/progress`).catch(() => null);
+        if (!p) continue;
+        // Сторінку не перезавантажуємо: людина може саме вводити адресу наступного сайту.
+        if (p.run.status !== "running") { show(await window.seo.refreshSites()); return; }
+        row.bar.style.width = p.percentage + "%";
+        row.eta.textContent = p.remaining_seconds ? `Ще ${span(p.remaining_seconds)}` : `${Math.round(p.percentage)}%`;
+      }
+      setTimeout(again, 1500);
     };
-    poll();
+    const again = () => poll().catch(() => setTimeout(again, 5000));
+    if (rows.length) again();
+  }
+
+  function show(data) {
+    watch(data.sites.filter(site => site.active?.status === "running"));
+    const done = data.sites.filter(site => site.latest && (site.mode === "site" || site.latest.pages > 1));
+    const current = done[0], rest = [...done.slice(1), ...data.sites.filter(site => !site.latest && site.active && site.active.status !== "running")];
+    $("resume-section").hidden = !current;
+    if (current) currentCard(current).catch(fail);
+    $("sites-section").hidden = !rest.length;
+    if (rest.length) {
+      $("sites-section").querySelector("h2").textContent = current ? "Інші сайти" : "Сайти";
+      const list = all => { $("sites").replaceChildren(...rest.slice(0, all ? rest.length : 8).map(siteRow)); $("sites-more").hidden = all || rest.length <= 8; };
+      $("sites-more").textContent = `Показати всі ${number(rest.length)}`;
+      $("sites-more").onclick = () => list(true);
+      list(false);
+    }
   }
 
   async function start() {
@@ -183,19 +206,7 @@
     $("home").hidden = first;
     const field = auditForm(schema, forms[first ? 0 : 1]);
     if (first) { demo($("demo")); field.focus(); return; }
-    const running = data.sites.find(site => site.active?.status === "running");
-    if (running) watch(running);
-    const done = data.sites.filter(site => site.latest && (site.mode === "site" || site.latest.pages > 1));
-    const current = done[0], rest = [...done.slice(1), ...data.sites.filter(site => !site.latest && site.active && site.active.status !== "running")];
-    if (current) { $("resume-section").hidden = false; currentCard(current).catch(fail); }
-    if (rest.length) {
-      $("sites-section").hidden = false;
-      if (!current) $("sites-section").querySelector("h2").textContent = "Сайти";
-      const show = all => { $("sites").replaceChildren(...rest.slice(0, all ? rest.length : 8).map(siteRow)); $("sites-more").hidden = all || rest.length <= 8; };
-      $("sites-more").textContent = `Показати всі ${number(rest.length)}`;
-      $("sites-more").onclick = () => show(true);
-      show(false);
-    }
+    show(data);
   }
   start().catch(fail);
 })();

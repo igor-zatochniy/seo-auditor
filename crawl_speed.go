@@ -2,11 +2,7 @@ package main
 
 import (
 	"log/slog"
-	"math"
-	"os"
 	"runtime/debug"
-	"strconv"
-	"strings"
 	"time"
 
 	appconfig "github.com/igor-zatochniy/seo-auditor/internal/config"
@@ -26,7 +22,7 @@ func withCrawlSpeed(cfg Config) Config {
 	if cfg.CrawlSpeed != appconfig.CrawlSpeedMax {
 		return cfg
 	}
-	parallel := max(cfg.Workers, speedWorkers(containerMemoryLimit(), cfg))
+	parallel := max(cfg.Workers, speedWorkers(availableMemory(), cfg))
 	// Сторінки з JavaScript відкриває один браузер, тому вони йдуть по черзі. Темп
 	// решти запитів той самий: із паузами між файлами сторінка вантажилася б хвилину.
 	if !cfg.RenderJavaScript {
@@ -38,29 +34,18 @@ func withCrawlSpeed(cfg Config) Config {
 	return cfg
 }
 
-// speedWorkers лишає місце для найгіршого випадку: усі сторінки одночасно
-// містять HTML-token максимального розміру.
 func speedWorkers(memoryLimit int64, cfg Config) int {
-	token := min(cfg.MaxHTMLBodyBytes, cfg.MaxHTMLTokenBytes)
-	if token <= 0 {
-		return cfg.Workers
-	}
-	fit := memoryLimit / 100 * 65 / (token * appconfig.HTMLParserHeapAmplification)
-	return int(min(max(fit, 1), maxSpeedWorkers))
+	return int(min(pagesInMemory(memoryLimit, cfg), maxSpeedWorkers))
 }
 
-func containerMemoryLimit() int64 {
-	for _, path := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		// "max" і близьке до MaxInt64 число означають, що ліміту немає.
-		if value, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err == nil && value > 0 && value < math.MaxInt64/2 {
-			return value
-		}
+// pagesInMemory лишає місце для найгіршого випадку: усі сторінки одночасно
+// містять HTML-token максимального розміру.
+func pagesInMemory(memoryLimit int64, cfg Config) int64 {
+	token := min(cfg.MaxHTMLBodyBytes, cfg.MaxHTMLTokenBytes)
+	if token <= 0 {
+		return int64(max(cfg.Workers, 1))
 	}
-	return assumedMemoryLimit
+	return max(memoryLimit/100*65/(token*appconfig.HTMLParserHeapAmplification), 1)
 }
 
 // raiseMemoryLimit не дає старому GOMEMLIMIT із .env змушувати GC працювати
@@ -70,7 +55,7 @@ func raiseMemoryLimit(cfg Config) {
 		return
 	}
 	current := debug.SetMemoryLimit(-1)
-	if target := containerMemoryLimit() / 4 * 3; target > current {
+	if target := availableMemory() / 4 * 3; target > current {
 		debug.SetMemoryLimit(target)
 		slog.Info("GOMEMLIMIT збільшено відповідно до пам'яті контейнера", "bytes", target, "previous", current)
 	}

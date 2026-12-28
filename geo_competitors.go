@@ -140,8 +140,8 @@ func (m *AuditManager) startCompetitor(ctx context.Context) (string, error) {
 	defer stop()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.root.Err() != nil || m.active != "" {
-		return "", errAuditBusy
+	if err := m.checkIdleLocked(); err != nil {
+		return "", err
 	}
 	tx, err := m.pool.Begin(ctx)
 	if err != nil {
@@ -216,7 +216,7 @@ func (m *AuditManager) startCompetitor(ctx context.Context) (string, error) {
 	}
 	// Чужий сайт обходимо в налаштованих межах, без розгону.
 	cfg.CrawlSpeed = appconfig.CrawlSpeedCareful
-	m.launchLocked(cfg)
+	m.launchLocked(cfg, auditHosts(normalized))
 	return cfg.RunID, nil
 }
 

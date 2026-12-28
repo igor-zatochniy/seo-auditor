@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
@@ -23,9 +24,13 @@ type hostSlowdown struct {
 	interval time.Duration
 }
 
+// sitemapQueueCache пам'ятає чергу кожного аудиту, що виконується.
 type sitemapQueueCache struct {
-	mu    sync.Mutex
-	runID string
+	mu   sync.Mutex
+	runs map[string]sitemapQueue
+}
+
+type sitemapQueue struct {
 	at    time.Time
 	pages int64
 	total int64
@@ -36,9 +41,9 @@ type sitemapQueueCache struct {
 func (c *sitemapQueueCache) pending(ctx context.Context, pool *pgxpool.Pool, runID string, total int64) (int64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.runID == runID && time.Since(c.at) < sitemapQueueCacheTime {
+	if known, ok := c.runs[runID]; ok && time.Since(known.at) < sitemapQueueCacheTime {
 		// Сторінки, що відтоді стали цілями, вже враховано серед них.
-		return max(c.pages-max(total-c.total, 0), 0), nil
+		return max(known.pages-max(total-known.total, 0), 0), nil
 	}
 	var pages int64
 	var ready bool
@@ -51,7 +56,11 @@ func (c *sitemapQueueCache) pending(ctx context.Context, pool *pgxpool.Pool, run
 		return 0, err
 	}
 	if ready {
-		c.runID, c.at, c.pages, c.total = runID, time.Now(), pages, total
+		maps.DeleteFunc(c.runs, func(_ string, known sitemapQueue) bool { return time.Since(known.at) >= sitemapQueueCacheTime })
+		if c.runs == nil {
+			c.runs = make(map[string]sitemapQueue)
+		}
+		c.runs[runID] = sitemapQueue{at: time.Now(), pages: pages, total: total}
 	}
 	return pages, nil
 }

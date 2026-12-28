@@ -139,7 +139,9 @@ type hostLease struct {
 	started time.Time
 	// parallel — зайняті слоти host у момент старту, разом із цим запитом.
 	parallel int
-	once     sync.Once
+	// page повертає місце в пам'яті, спільне для сторінок усіх аудитів.
+	page func()
+	once sync.Once
 }
 
 func newHostPolicyManager(
@@ -213,8 +215,13 @@ func (m *hostPolicyManager) acquire(ctx context.Context, target *url.URL) (*host
 			return nil, explain(err)
 		}
 	}
+	page, err := takeSharedPage(waitCtx)
+	if err != nil {
+		lease.release()
+		return nil, explain(err)
+	}
 
-	lease.started = time.Now()
+	lease.page, lease.started = page, time.Now()
 	if wait != nil {
 		wait.total.Add(int64(lease.started.Sub(queued)))
 	}
@@ -762,6 +769,9 @@ func (l *hostLease) release() {
 		l.state.notifyLocked()
 		l.manager.mu.Unlock()
 		l.manager.releaseState(l.state)
+		if l.page != nil {
+			l.page()
+		}
 	})
 }
 

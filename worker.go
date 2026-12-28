@@ -155,7 +155,7 @@ func worker(
 		if reloaded {
 			reqCtx = withPageReload(reqCtx, reload)
 		}
-		reqCtx, httpObservation := observeHTTP(reqCtx)
+		reqCtx, httpObservation := observeHTTP(withSharedPage(reqCtx))
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.RequestURL, nil)
 		if err != nil {
 			reqCancel()
@@ -432,7 +432,13 @@ func worker(
 
 		data.ScanStatus = scanStatusCompleted
 		if cfg.RenderJavaScript {
+			release, err := takeBrowser(operationCtx)
+			if err != nil {
+				workerLogger.Debug("Worker залишає target: аудит зупинено в черзі до браузера", "target_id", target.TargetID)
+				return
+			}
 			data.Rendering = renderPage(operationCtx, cfg, target.RequestURL, capture.Bytes(), resp.Header, data, pageClient, robotsClient, robotsCache)
+			release()
 		}
 		if data.GEO != nil {
 			if data.Rendering != nil {

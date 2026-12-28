@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -77,7 +78,7 @@ func TestPlanFromFirstAuditToConfirmedFix(t *testing.T) {
 				t.Fatal(err)
 			}
 			app.manager.mu.Lock()
-			busy := app.manager.active != ""
+			busy := len(app.manager.active) > 0
 			app.manager.mu.Unlock()
 			if run.Status != auditRunStatusRunning && !busy {
 				if run.Status != auditRunStatusCompleted {
@@ -333,7 +334,12 @@ func TestNewProblemsAndIgnoredFindings(t *testing.T) {
 	app := siteApp(t, ctx, pool, cfg)
 	app.web.AccessToken = deleteTestToken
 	app.manager = newAuditManager(ctx, pool, cfg)
-	app.manager.finished = app.afterAudit
+	// Підсумок готується вже після аудиту, тож чекаємо на нього, а не на останню сторінку.
+	summarized := make(chan string, 1)
+	app.manager.finished = func(ctx context.Context, id string) {
+		app.afterAudit(ctx, id)
+		summarized <- id
+	}
 	t.Cleanup(app.manager.shutdown)
 	type answer struct {
 		ID       string        `json:"id"`
@@ -355,10 +361,10 @@ func TestNewProblemsAndIgnoredFindings(t *testing.T) {
 	audit := func() string {
 		t.Helper()
 		id := call("POST", "/api/audits", map[string]any{"mode": "site", "site": map[string]any{"root_url": site.URL, "max_pages": 50, "max_depth": 5}}, 202).ID
-		for busy := true; busy; time.Sleep(20 * time.Millisecond) {
-			app.manager.mu.Lock()
-			busy = app.manager.active != ""
-			app.manager.mu.Unlock()
+		select {
+		case <-summarized:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
 		return id
 	}

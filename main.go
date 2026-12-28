@@ -26,6 +26,9 @@ const (
 	MaxRobotsRedirects   = 5
 )
 
+// serveConnections — найбільше з'єднань вебсервісу з PostgreSQL, менше за ліміт бази програми.
+const serveConnections = 40
+
 const (
 	exitSuccess  = 0
 	exitFatal    = 1
@@ -164,7 +167,8 @@ func runAuditor(signalCtx context.Context, mode string, log io.Writer, listen fu
 	raiseMemoryLimit(cfg)
 	poolConfig.MaxConns = int32(withCrawlSpeed(cfg).Workers + 2)
 	if mode == "serve" {
-		poolConfig.MaxConns += 4
+		// Кілька аудитів зберігають сторінки одночасно, а з'єднання відкриваються лише за потреби.
+		poolConfig.MaxConns = max(poolConfig.MaxConns+4, serveConnections)
 	}
 	poolConfig.MinConns = 2
 	if poolConfig.MinConns > poolConfig.MaxConns {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -221,8 +222,7 @@ func TestFullReportAndCSVSecurity(t *testing.T) {
 func TestAuditManagerConcurrentCancelAndShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := newAuditManager(ctx, nil, Config{})
-	m.active = "active"
-	m.cancel = cancel
+	m.active["active"] = &activeAudit{cancel: cancel, hosts: auditHosts("https://www.example.com/")}
 	m.done = make(chan struct{})
 	var wg sync.WaitGroup
 	for i := 0; i < 30; i++ {
@@ -230,7 +230,8 @@ func TestAuditManagerConcurrentCancelAndShutdown(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			m.cancelRun("active")
-			if _, err := m.start(context.Background(), nil, ""); err != errAuditBusy {
+			_, err := m.start(context.Background(), []string{"https://example.com/page"}, "")
+			if _, sameSite := errors.AsType[errSiteBusy](err); !sameSite && err != errAuditBusy {
 				t.Errorf("start allowed: %v", err)
 			}
 		}()

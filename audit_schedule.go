@@ -161,8 +161,13 @@ func (m *AuditManager) startScheduled(ctx context.Context, scheduleID string) (s
 	defer stop()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.root.Err() != nil || m.active != "" {
-		return "", errAuditBusy
+	if err := m.checkLocked(nil); err != nil {
+		return "", err
+	}
+	if scheduleID == "" {
+		if err := m.checkIdleLocked(); err != nil {
+			return "", err
+		}
 	}
 	tx, err := m.pool.Begin(ctx)
 	if err != nil {
@@ -202,6 +207,7 @@ func (m *AuditManager) startScheduled(ctx context.Context, scheduleID string) (s
 		return "", pauseInvalidSchedule(ctx, tx, id, err)
 	}
 	var adaptiveTargets []adaptiveTarget
+	var hosts map[string]bool
 	if source.Adaptive {
 		if source.Site != nil || source.RenderJavaScript {
 			return "", pauseInvalidSchedule(ctx, tx, id, fmt.Errorf("некоректне поєднання адаптивного режиму"))
@@ -221,11 +227,13 @@ func (m *AuditManager) startScheduled(ctx context.Context, scheduleID string) (s
 		if len(urls) != len(adaptiveTargets) {
 			return "", pauseInvalidSchedule(ctx, tx, id, fmt.Errorf("поточна нормалізація об'єднала різні цілі; створіть новий розклад"))
 		}
+		hosts = auditHosts(urls...)
 		err = insertExplicitAuditRun(ctx, tx, cfg, urls)
 	} else if source.Site != nil {
 		if err = validateSiteOptions(source.Site, cfg.AllowPrivateTargets); err != nil {
 			return "", pauseInvalidSchedule(ctx, tx, id, err)
 		}
+		hosts = auditHosts(source.Site.RootURL)
 		err = insertSiteAuditRun(ctx, tx, cfg, *source.Site)
 	} else {
 		// Перевіряємо поточну політику безпеки також після перезапуску сервісу.
@@ -234,9 +242,13 @@ func (m *AuditManager) startScheduled(ctx context.Context, scheduleID string) (s
 		if err != nil {
 			return "", pauseInvalidSchedule(ctx, tx, id, err)
 		}
+		hosts = auditHosts(urls...)
 		err = insertExplicitAuditRun(ctx, tx, cfg, urls)
 	}
 	if err != nil {
+		return "", err
+	}
+	if err = m.checkLocked(hosts); err != nil {
 		return "", err
 	}
 	if source.Adaptive {
@@ -267,7 +279,7 @@ func (m *AuditManager) startScheduled(ctx context.Context, scheduleID string) (s
 	if err = tx.Commit(ctx); err != nil {
 		return "", err
 	}
-	m.launchLocked(cfg)
+	m.launchLocked(cfg, hosts)
 	return cfg.RunID, nil
 }
 

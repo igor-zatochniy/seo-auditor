@@ -39,7 +39,7 @@ func (s *webServer) ready(w http.ResponseWriter, r *http.Request) {
 	if s.manager != nil {
 		s.manager.mu.Lock()
 		closed := s.manager.closed || s.manager.root.Err() != nil
-		running = s.manager.active != ""
+		running = len(s.manager.active) > 0
 		s.manager.mu.Unlock()
 		if closed {
 			writeWebError(w, 503, "stopping", "Сервіс завершується")
@@ -126,8 +126,12 @@ func (s *webServer) submit(w http.ResponseWriter, r *http.Request) {
 	writeWebJSON(w, 202, map[string]string{"id": id})
 }
 func handleStartError(w http.ResponseWriter, err error) {
+	if busy, ok := errors.AsType[errSiteBusy](err); ok {
+		writeWebError(w, 409, "site_active", "Сайт "+busy.host+" уже перевіряється. Дочекайтеся завершення або зупиніть той аудит")
+		return
+	}
 	if errors.Is(err, errAuditBusy) {
-		writeWebError(w, 409, "audit_active", "Інший аудит ще виконується або завершується")
+		writeWebError(w, 409, "audit_active", "Попередня дія з цим аудитом ще завершується. Спробуйте за кілька секунд")
 		return
 	}
 	if errors.Is(err, errAuditNotResumable) {

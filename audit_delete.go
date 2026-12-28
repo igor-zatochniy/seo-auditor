@@ -148,7 +148,7 @@ func isAuditDeletion(r *http.Request) bool {
 // deleteRun не дає відновити аудит, доки триває його видалення.
 func (m *AuditManager) deleteRun(ctx context.Context, id string) error {
 	m.mu.Lock()
-	if m.active == id || m.deleting[id] {
+	if m.active[id] != nil || m.deleting[id] {
 		m.mu.Unlock()
 		return errDeleteRunning
 	}

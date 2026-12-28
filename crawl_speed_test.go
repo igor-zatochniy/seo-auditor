@@ -138,8 +138,9 @@ func TestRateEstimateFollowsServerWindow(t *testing.T) {
 }
 
 func TestThrottledHostIsReportedOnlyForActiveRun(t *testing.T) {
-	manager := &AuditManager{active: "run"}
-	manager.throttled.Store(&hostSlowdown{host: "example.com", interval: time.Second})
+	run := &activeAudit{}
+	manager := &AuditManager{active: map[string]*activeAudit{"run": run, "other": {}}}
+	run.throttled.Store(&hostSlowdown{host: "example.com", interval: time.Second})
 	if got := manager.slowdown("run"); got == nil || got.host != "example.com" || manager.slowdown("other") != nil {
 		t.Fatal("throttled host is attributed to a wrong run")
 	}
