@@ -1,0 +1,22 @@
+/* Карта сайту з кубиків: полотно, підказка, фільтри */
+.cube-field{position:relative;isolation:isolate;min-width:0;touch-action:pan-y;outline-offset:-4px}
+.cube-field canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.cube-field.cube-hit{cursor:pointer}
+.cube-tip{position:absolute;z-index:2;top:0;left:0;max-width:calc(100% - 6px);border-radius:10px;background:#101935f5;color:#fff;box-shadow:0 6px 24px #11265527;padding:9px 13px;font:500 13px/1.45 "IBM Plex Sans",system-ui,sans-serif;white-space:pre-line;overflow-wrap:anywhere;pointer-events:none}
+.cube-tip[hidden]{display:none}
+.audit .run-body .cube-field{flex:3 1 480px;height:clamp(340px,min(50vw,56vh),600px)}
+@media(max-width:760px){.audit .run-body .cube-field{height:clamp(210px,64vw,380px)}}
+.audit .run-body .cube-group{flex:3 1 480px;min-width:0}
+.audit .cube-group canvas{background:radial-gradient(ellipse closest-side,color-mix(in srgb,var(--accent) 8%,transparent),transparent)}
+.audit .cube-key{display:flex;flex-wrap:wrap;justify-content:center;column-gap:6px;row-gap:6px;font-size:13px;color:var(--soft);margin-top:10px}
+.audit .cube-key button:not(:where(.cube-edges)){display:inline-flex;align-items:center;gap:7px}
+.audit .cube-key button:not(:where(.cube-edges))::before{content:"";width:11px;height:11px;border-radius:4px;background:#3283f6;box-shadow:inset 1px 2px 3px #ffffff42,inset 0 -2px 3px #101d3f25}
+.audit .cube-key .low::before{background:#a78afa}
+.audit .cube-key .medium::before{background:#ffab22}
+.audit .cube-key .high::before{background:#fa534b}
+.audit .cube-key .pending::before{background:var(--raised);border:1px solid var(--line-strong)}
+.audit .cube-field:focus-visible{outline:2px solid var(--accent);border-radius:14px}
+.audit .cube-field:focus-visible:has(.cube-tip:not([hidden])){outline-offset:-2px}
+.audit .cube-key button{font:inherit;padding:5px 7px;min-height:34px;color:var(--soft);border:0;border-radius:8px;background:none}
+.audit .cube-key button:hover,.audit .cube-key button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent)}
+.audit .cube-key .cube-edges[aria-pressed=false]{text-decoration:line-through}

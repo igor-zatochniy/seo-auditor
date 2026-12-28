@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,6 +127,49 @@ func TestPlanFromFirstAuditToConfirmedFix(t *testing.T) {
 	live := call("GET", "/api/audits/"+first+"/live", nil, 200)
 	if !strings.Contains(string(live["found"]), "title_missing") || !strings.Contains(string(live["label"]), "127.0.0.1") {
 		t.Fatalf("live = %s %s", live["found"], live["label"])
+	}
+	// Кубик карти — одна сторінка: тон, позначки проблем і адреса йдуть в одному порядку.
+	var tiles, marks, levels []int
+	var urls []string
+	var checked, clean, flagged int
+	var found []liveFinding
+	read(live["tiles"], &tiles)
+	read(live["marks"], &marks)
+	read(live["levels"], &levels)
+	read(live["urls"], &urls)
+	read(live["checked"], &checked)
+	read(live["found"], &found)
+	if len(tiles) != checked || len(marks) != checked || len(urls) != checked || len(levels) != len(issuePriorities)+1 {
+		t.Fatalf("live map: %d tiles, %d marks, %d urls, levels %v for %d pages", len(tiles), len(marks), len(urls), levels, checked)
+	}
+	missing := found[slices.IndexFunc(found, func(f liveFinding) bool { return f.Key == "title_missing" })]
+	for i, tone := range tiles {
+		if (tone == liveClean) != (marks[i] == 0) {
+			t.Fatalf("page %s has tone %d and marks %b", urls[i], tone, marks[i])
+		}
+		if tone == liveClean {
+			clean++
+		}
+		if marks[i]&missing.Mark != 0 {
+			flagged++
+		}
+	}
+	if levels[len(issuePriorities)] != clean || flagged != missing.Count || missing.Fix == "" {
+		t.Fatalf("levels %v for %d clean pages, %d of %d pages without title", levels, clean, flagged, missing.Count)
+	}
+	var routes [][2]int
+	read(call("GET", "/api/audits/"+first+"/live/links", nil, 200)["links"], &routes)
+	perPage := map[int]int{}
+	for _, link := range routes {
+		if link[0] == link[1] || min(link[0], link[1]) < 0 || max(link[0], link[1]) >= checked {
+			t.Fatalf("link %v is outside of %d pages", link, checked)
+		}
+		if perPage[link[0]]++; perPage[link[0]] > livePageLinks {
+			t.Fatalf("too many links from %s", urls[link[0]])
+		}
+	}
+	if len(routes) == 0 {
+		t.Fatal("the map shows no links between pages")
 	}
 	o, plan := overview(first)
 	title, links := o.issue("title_missing"), o.issue("broken_links")

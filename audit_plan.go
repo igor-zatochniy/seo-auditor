@@ -44,6 +44,7 @@ func (s *webServer) registerPlan(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sites", s.sites)
 	mux.HandleFunc("GET /api/audits/{id}/overview", s.overview)
 	mux.HandleFunc("GET /api/audits/{id}/live", s.live)
+	mux.HandleFunc("GET /api/audits/{id}/live/links", s.liveLinks)
 	mux.HandleFunc("GET /api/audits/{id}/compare", s.compare)
 	mux.HandleFunc("POST /api/audits/{id}/plan", s.savePlan)
 	mux.HandleFunc("POST /api/audits/{id}/recheck", s.recheckPlan)

@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +18,8 @@ const (
 	siteListRuns  = 500 // останні аудити, з яких складається перелік сайтів
 	siteHistory   = 12  // точок на графіку оцінки
 	liveTileLimit = 600 // сторінок на карті під час обходу
+	livePageLinks = 3   // зв’язків однієї сторінки, які показує карта
+	liveClean     = 9   // тон сторінки без проблем
 )
 
 type siteRun struct {
@@ -182,6 +187,7 @@ func describeHistory(ctx context.Context, q reportQuerier, runs []webRun) ([]his
 
 // liveChecks — проблеми, які видно вже під час обходу: для них досить самої сторінки.
 var liveChecks = []struct{ key, where string }{
+	{"request_failed", "r.scan_status='failed' AND r.error_code='request_failed'"}, {"robots_unavailable", "r.scan_status='failed' AND r.error_code='robots_unavailable'"},
 	{"http_5xx", resultFilters["5xx"]}, {"http_4xx", resultFilters["4xx"]}, {"noindex", resultFilters["noindex"]},
 	{"title_missing", issueIndexable + " AND " + resultFilters["title_missing"]}, {"viewport_missing", resultFilters["viewport_absent"]},
 	{"slow_response", resultFilters["slow_response"]}, {"description_missing", issueIndexable + " AND " + resultFilters["description_missing"]},
@@ -192,10 +198,20 @@ type liveFinding struct {
 	Key      string `json:"key"`
 	Title    string `json:"title"`
 	Priority string `json:"priority"`
+	Fix      string `json:"fix,omitempty"`
 	Count    int    `json:"count"`
+	// Mark — біт цієї проблеми в позначках сторінки. Нуль: знахідка не про окремі сторінки.
+	Mark int `json:"mark,omitempty"`
 }
 
-// live описує аудит, що триває: перевірені сторінки кольором найгіршої знахідки
+// Сторінки карти йдуть у порядку перевірки. Номер рядка є номером кубика, тому
+// карта й зв’язки між сторінками беруть той самий відбір і порядок.
+const (
+	liveScope = `r.run_id=$1 AND r.scan_status NOT IN ('redirect','file','blocked_by_robots')`
+	liveOrder = ` ORDER BY r.created_at,r.target_id LIMIT $2`
+)
+
+// live описує аудит, що триває: перевірені сторінки з їхніми проблемами
 // та кількість знахідок. Повний підсумок рахується після завершення.
 func (s *webServer) live(w http.ResponseWriter, r *http.Request) {
 	id, ok := webRunID(w, r)
@@ -203,44 +219,57 @@ func (s *webServer) live(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tone, counts := "CASE", "COUNT(*)"
-	byPriority := map[string]string{}
+	byPriority := map[string][]string{}
 	findings := make([]liveFinding, len(liveChecks))
 	describe := func(key string) liveFinding {
 		at := slices.IndexFunc(auditIssues, func(issue auditIssue) bool { return issue.Key == key })
-		return liveFinding{Key: key, Title: auditIssues[at].Title, Priority: auditIssues[at].Priority}
+		return liveFinding{Key: key, Title: auditIssues[at].Title, Priority: auditIssues[at].Priority, Fix: auditIssues[at].Fix}
 	}
+	counts, marks := "COUNT(*)", "0"
 	for i, check := range liveChecks {
 		findings[i] = describe(check.key)
+		findings[i].Mark = 1 << i
 		counts += ",COUNT(*) FILTER(WHERE " + check.where + ")"
-		if priority := findings[i].Priority; byPriority[priority] == "" {
-			byPriority[priority] = check.where
-		} else {
-			byPriority[priority] += " OR " + check.where
-		}
+		marks += fmt.Sprintf("|CASE WHEN %s THEN %d ELSE 0 END", check.where, 1<<i)
+		byPriority[findings[i].Priority] = append(byPriority[findings[i].Priority], check.where)
 	}
+	// Тон сторінки — її найгірша проблема: номер у issuePriorities або liveClean.
+	tone := "CASE"
 	for i, priority := range issuePriorities {
-		if where := byPriority[priority.Key]; where != "" {
-			tone += " WHEN " + where + " THEN " + string(rune('0'+i))
+		if where := byPriority[priority.Key]; where != nil {
+			tone += " WHEN " + strings.Join(where, " OR ") + " THEN " + strconv.Itoa(i)
 		}
 	}
-	const from = ` FROM audit_results r WHERE r.run_id=$1 AND r.scan_status NOT IN ('redirect','file','blocked_by_robots')`
-	checked := 0
+	tone += " ELSE " + strconv.Itoa(liveClean) + " END"
+	checked, levels := 0, make([]int, len(issuePriorities)+1)
 	dest := []any{&checked}
 	for i := range findings {
 		dest = append(dest, &findings[i].Count)
 	}
-	if err := s.pool.QueryRow(ctx, "SELECT "+counts+from, id).Scan(dest...); err != nil {
+	for i := range levels {
+		value := i
+		if i == len(issuePriorities) {
+			value = liveClean
+		}
+		counts += ",COUNT(*) FILTER(WHERE " + tone + "=" + strconv.Itoa(value) + ")"
+		dest = append(dest, &levels[i])
+	}
+	if err := s.pool.QueryRow(ctx, "SELECT "+counts+" FROM audit_results r WHERE "+liveScope, id).Scan(dest...); err != nil {
 		webDBError(w, err)
 		return
 	}
-	rows, err := s.pool.Query(ctx, "SELECT "+tone+" ELSE 9 END"+from+" ORDER BY r.created_at,r.target_id LIMIT $2", id, liveTileLimit)
+	rows, err := s.pool.Query(ctx, "SELECT "+tone+","+marks+",r.safe_url FROM audit_results r WHERE "+liveScope+liveOrder, id, liveTileLimit)
 	if err != nil {
 		webDBError(w, err)
 		return
 	}
-	tiles, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
+	tiles, tileMarks, urls := []int{}, []int{}, []string{}
+	var tileTone, tileMark int
+	var url string
+	if _, err = pgx.ForEachRow(rows, []any{&tileTone, &tileMark, &url}, func() error {
+		tiles, tileMarks, urls = append(tiles, tileTone), append(tileMarks, tileMark), append(urls, redactURL(url))
+		return nil
+	}); err != nil {
 		webDBError(w, err)
 		return
 	}
@@ -263,7 +292,37 @@ func (s *webServer) live(w http.ResponseWriter, r *http.Request) {
 		label += ", " + ukrainianCount(total, "адреса", "адреси", "адрес")
 	}
 	findings = slices.DeleteFunc(append(findings, broken, foreign), func(f liveFinding) bool { return f.Count == 0 })
-	writeWebJSON(w, 200, map[string]any{"label": label, "checked": checked, "tiles": tiles, "found": findings, "resources": resources})
+	writeWebJSON(w, 200, map[string]any{"label": label, "origin": origin, "checked": checked, "tiles": tiles, "marks": tileMarks, "urls": urls, "levels": levels, "found": findings, "resources": resources})
+}
+
+// liveLinks повертає справжні посилання між сторінками карти парами номерів кубиків.
+// Меню веде з кожної сторінки на ті самі адреси, тому від кожної беремо
+// посилання на сторінки, куди веде найменше інших.
+func (s *webServer) liveLinks(w http.ResponseWriter, r *http.Request) {
+	id, ok := webRunID(w, r)
+	if !ok {
+		return
+	}
+	rows, err := s.pool.Query(r.Context(), `WITH pages AS (SELECT target_id,ROW_NUMBER() OVER(ORDER BY created_at,target_id)-1 AS cube
+			FROM (SELECT r.target_id,r.created_at FROM audit_results r WHERE `+liveScope+liveOrder+`) shown),
+		links AS (SELECT DISTINCT a.cube AS source,b.cube AS target FROM pages a
+			JOIN audit_site_edges e ON e.run_id=$1 AND e.from_target_id=a.target_id AND e.is_internal AND e.kind='link'
+			JOIN audit_site_nodes n ON n.run_id=$1 AND n.url_fingerprint=e.to_fingerprint
+			JOIN pages b ON b.target_id=n.target_id WHERE a.cube<>b.cube),
+		ranked AS (SELECT source,target,ROW_NUMBER() OVER(PARTITION BY source ORDER BY popular,target) AS place
+			FROM (SELECT source,target,COUNT(*) OVER(PARTITION BY target) AS popular FROM links) counted)
+		SELECT source,target FROM ranked WHERE place<=$3 ORDER BY source,place`, id, liveTileLimit, livePageLinks)
+	if err != nil {
+		webDBError(w, err)
+		return
+	}
+	links := [][2]int{}
+	var link [2]int
+	if _, err = pgx.ForEachRow(rows, []any{&link[0], &link[1]}, func() error { links = append(links, link); return nil }); err != nil {
+		webDBError(w, err)
+		return
+	}
+	writeWebJSON(w, 200, map[string]any{"links": links})
 }
 
 type compareSide struct {

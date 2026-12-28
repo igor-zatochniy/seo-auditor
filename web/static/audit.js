@@ -1,7 +1,7 @@
 "use strict";
 // Сторінка аудиту: хід обходу, план правок, робота, результат і всі дані.
 (() => {
-  const {h, api, ready, guard, toast, fail, copy, count, number, form, at, span, confirmDelete} = window.seo;
+  const {h, api, ready, guard, toast, fail, copy, count, number, form, at, confirmDelete} = window.seo;
   const M = window.seoPlan;
   const id = location.pathname.match(/^\/audits\/([a-f0-9-]{36})$/i)?.[1];
   const root = document.getElementById("audit"), data = document.getElementById("data");
@@ -23,7 +23,7 @@
   const setPlan = list => {
     state.plan = new Map(list.map(item => [item.id, item]));
     board = M.board({issues: issues(), plan: state.plan, since: state.since, started: state.run.started_at});
-    window.seo.currentSite(state.overview.site_key, state.newer ? null : {score: state.overview.score, fresh: board.groups.fresh.length > 0});
+    window.seo.currentSite(state.overview.site_key, state.newer ? null : {score: state.overview.score, fresh: board.groups.fresh.length > 0, running: false});
   };
   // Стан правки визначає та її частина, що далі від завершення.
   const STEPS = ["left", "todo", "unverified", "fixed"];
@@ -45,59 +45,11 @@
     offline: info => `Немає зв’язку із сайтом ${info.host}. Перевірте інтернет: аудит продовжиться сам, щойно зв’язок з’явиться.`,
     unreachable: () => "Зв’язок із сайтом зник і не відновився за пів години, тому обхід зупинено. Перевірте інтернет і продовжте аудит.",
   };
-  const TONES = ["critical", "high", "medium", "low"];
 
-  function runningScreen() {
-    const label = h("p", {class: "run-label"}), title = h("h1", {"aria-live": "polite"}, "Починаємо обхід"), percent = h("strong", {class: "score"}, "0%"), eta = h("p", {class: "eta"});
-    const line = h("i"), extra = h("i"), second = h("div", {class: "bar thin", hidden: true}, extra);
-    const bar = h("div", {class: "run-bars", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Хід аудиту"}, h("div", {class: "bar thin"}, line), second);
-    const map = h("div", {class: "live-map", role: "img", "aria-label": "Карта сайту заповнюється під час обходу"}), found = h("ul", {class: "live-found"}), note = h("p", {class: "note", role: "status", hidden: true});
-    const stop = button("Зупинити", guard(async () => { stop.disabled = true; stop.textContent = "Зупиняємо…"; await api(`/api/audits/${id}/cancel`, {}); }));
-    let last = false, marks = [];
-    // Темп перевірки файлів залежить від чужих серверів, тому прогноз — за останню хвилину.
-    // Довше трьох хвилин програма на цьому кроці не чекає.
-    const left = resources => {
-      const now = Date.now();
-      marks = [...marks.filter(mark => now - mark[0] < 60000), [now, resources.checked]];
-      const [since, was] = marks[0], pace = (resources.checked - was) / (now - since);
-      return now - since > 8000 && pace > 0 ? Math.min(180, (resources.total - resources.checked) / pace / 1000) : 0;
-    };
-    root.replaceChildren(h("section", {class: "running"}, h("div", {class: "run-head"}, h("div", null, label, title), h("div", {class: "run-count"}, percent, eta)), bar, note,
-      h("div", {class: "run-body"}, map, h("div", {class: "run-found"}, h("h2", null, "Уже знайдено"), found, h("div", {class: "run-actions"}, h("a", {class: "button primary", href: "/"}, "Продовжити у фоні"), stop)))));
-    return (p, live) => {
-      label.textContent = live.label;
-      document.title = `${Math.round(p.percentage)}% · ${live.label}`;
-      last = last || Boolean(p.resources);
-      const done = last && !p.resources, share = done ? 100 : p.resources ? 100 * p.resources.checked / Math.max(1, p.resources.total) : p.percentage;
-      title.textContent = done ? "Рахуємо підсумок" : last ? "Картинки й посилання" : live.checked ? `Перевірено ${count(live.checked, "сторінку", "сторінки", "сторінок")}` : "Починаємо обхід";
-      percent.textContent = Math.round(share) + "%";
-      line.style.width = (last ? 100 : share) + "%";
-      extra.style.width = (last ? share : 0) + "%";
-      second.hidden = !live.resources;
-      bar.setAttribute("aria-valuenow", Math.round(share));
-      const seconds = p.resources ? left(p.resources) : p.remaining_seconds, queue = p.resources ? `${number(p.resources.checked)} з ${number(p.resources.total)}` : p.remaining ? `у черзі ${count(p.remaining, "сторінка", "сторінки", "сторінок")}` : "";
-      eta.textContent = done ? "" : [live.resources && (last ? "Крок 2 з 2" : "Крок 1 з 2"), seconds && `ще ${span(seconds)}`, queue].filter(Boolean).join(", ");
-      // На другому кроці сторінки вже перевірено: зупинка завершує аудит, а не перериває.
-      if (!stop.disabled) stop.textContent = last ? "Пропустити цей крок" : "Зупинити";
-      const info = p.offline_host ? {kind: "offline", host: p.offline_host} : p.throttled_host ? {kind: "throttled", host: p.throttled_host, pace: p.pages_per_minute} : null;
-      note.hidden = !info;
-      note.textContent = info ? NOTICES[info.kind](info) : "";
-      const waiting = Math.min(Math.max(0, p.remaining || 0), Math.max(0, 600 - live.tiles.length));
-      map.classList.toggle("small", live.tiles.length + waiting > 160);
-      while (map.children.length > live.tiles.length + waiting) map.lastChild.remove();
-      while (map.children.length < live.tiles.length + waiting) map.append(h("i"));
-      live.tiles.forEach((tone, i) => { map.children[i].className = TONES[tone] || "good"; });
-      for (let i = live.tiles.length; i < map.children.length; i++) map.children[i].className = "";
-      found.replaceChildren(...live.found.map(item => h("li", null, h("i", {class: "dot " + item.priority}), h("span", null, item.title), h("b", null, number(item.count)))));
-      if (!live.found.length) found.append(h("li", {class: "muted"}, live.checked ? "На самих сторінках явних помилок немає. Дублікати, картинки й посилання порахуємо наприкінці." : "Перші сторінки ось-ось з’являться"));
-    };
-  }
-
-  async function follow() {
-    const draw = runningScreen();
+  async function follow(screen) {
     for (;;) {
       const [p, live] = await Promise.all([api(`/api/audits/${id}/progress`), api(`/api/audits/${id}/live`)]);
-      draw(p, live);
+      screen.draw(p, live);
       if (p.run.status !== "running") return;
       await window.seo.wait(1000);
     }
@@ -567,10 +519,17 @@
     await ready;
     if (!id) return;
     const run = await api(`/api/audits/${id}`);
-    let watched = false;
-    if (run.status === "running" && !run.resumable) { watched = true; await follow(); }
-    root.replaceChildren(h("section", {class: "running"}, h("p", {class: "run-label", role: "status"}, watched ? "Рахуємо оцінку й складаємо план…" : "Відкриваємо аудит…")));
-    if (!await load()) return;
+    let screen = null;
+    try {
+      if (run.status === "running" && !run.resumable) { screen = window.seoRunning.mount(root, id, NOTICES); await follow(screen); }
+      else root.replaceChildren(h("section", {class: "running"}, h("p", {class: "run-label", role: "status"}, "Відкриваємо аудит…")));
+      if (!await load()) return;
+      // Оцінку показуємо на карті, лише якщо обхід дійшов до кінця: зупинений аудит оцінює частину сайту.
+      if (screen && state.overview.score != null && state.run.status.startsWith("completed")) {
+        const chosen = await screen.finish(M.whole(state.overview.score), free().slice(0, 4), state.overview.checked);
+        if (chosen) state.sel = chosen.id;
+      }
+    } finally { screen?.destroy(); }
     skeleton();
     state.stage = STAGES.includes(wanted) ? wanted : working().length ? "work" : "plan";
     draw();
