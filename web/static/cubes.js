@@ -274,6 +274,7 @@
     g.fillStyle=fill; g.fillRect(0,0,128,128);return c;
   }
 
+  // ambient: links fly all over a finished map, there is no scan to follow.
   function mount(host, options={}) {
     const cv=document.createElement("canvas"), ctx=cv.getContext("2d");
     if(!ctx) return null;
@@ -340,7 +341,7 @@
       for(const r of routes) {
         if(r.a.tone===OFF||r.b.tone===OFF||beams.some(q=>q.r===r))continue;
         const span=Math.abs(r.dx)/(layout.cols+layout.rows);
-        let score=1.5*seed(r.id+serial*1553)-Math.abs(r.a.d/(layout.cols+layout.rows)+.5-share)*4
+        let score=1.5*seed(r.id+serial*1553)-(options.ambient?0:Math.abs(r.a.d/(layout.cols+layout.rows)+.5-share)*4)
           -Math.abs(span-.32)*4-(span<.105?3:0);
         for(const q of beams) {
           const other=q.r;
@@ -370,7 +371,7 @@
         }
       }
       if(!focus) {
-        if(!paused&&!calm && clock-lastProgress>3) {
+        if(!paused&&!calm && !options.ambient && clock-lastProgress>3) {
           beams=beams.filter(q=>linksTime-q.start<q.duration+.34);
         } else if(!beams.length&&nextBeam<=linksTime) {
           for(let j=0;j<limit;j++)launch(linksTime-(j+.45)*1.54/limit,limit);
@@ -784,7 +785,7 @@
         prepareLinks(dt,focused,calm);
         const inspect=!!focusPage&&beams.length>0;
         const scan=(scanShare-.5)*n*.91;
-        const scanning=step===1&&!goal&&!focused&&!filter&&share<1;
+        const scanning=step===1&&!goal&&!focused&&!filter&&share<1&&!options.ambient;
         let unsettled=false;
         for(const p of points) {
           const x=W/2+(p.x-p.z)*DIAG*u;
@@ -909,6 +910,11 @@
       pause(value){paused=!!value;previous=0;request();},
       clear(){selected=pointer=over=null;keyboard=-1;prevTone=null;tip.hidden=true;request();},
       highlight(value){filter=value;request();},
+      ripple(index){
+        const p=layout?.points.find(q=>q.index===index);
+        if(!p||goal||paused||reduce.matches)return;
+        wave={x:p.sx,y:p.sy,gx:p.x,gz:p.z,start:clock};request();
+      },
       destroy(){
         dead=true;cancelAnimationFrame(frame);resize.disconnect();watch.disconnect();visible.disconnect();
         listen.abort();host.classList.remove("cube-field","cube-hit");host.replaceChildren();
