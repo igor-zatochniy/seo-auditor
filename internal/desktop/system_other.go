@@ -16,6 +16,10 @@ func hideConsole(*exec.Cmd) {}
 
 func systemPath(path string) string { return path }
 
+func readablePath(...string) error { return nil }
+
+func plainFolders() []string { return []string{os.TempDir()} }
+
 func endWithProgram(*os.Process) error { return nil }
 
 func protect(dir string) error { return os.Chmod(dir, 0o700) }

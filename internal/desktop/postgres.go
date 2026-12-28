@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -79,13 +81,24 @@ func (d *Database) create(ctx context.Context) error {
 		return err
 	}
 	defer os.Remove(secret)
+	if err := readablePath(draft, d.Bin); err != nil {
+		return err
+	}
 	// Без ICU PostgreSQL на Windows не вміє порівнювати кирилицю без урахування регістру.
-	if err := d.run(ctx, "initdb", "--pgdata="+systemPath(draft), "--username="+databaseUser, "--pwfile="+systemPath(secret), "--auth=scram-sha-256",
-		"--encoding=UTF8", "--locale=C", "--locale-provider=icu", "--icu-locale=und", "--no-instructions"); err != nil {
+	args := []string{"--pgdata=" + systemPath(draft), "--username=" + databaseUser, "--pwfile=" + systemPath(secret), "--auth=scram-sha-256",
+		"--encoding=UTF8", "--locale=C", "--locale-provider=icu", "--icu-locale=und", "--no-instructions"}
+	share, remove, err := plainShare(filepath.Join(filepath.Dir(d.Bin), "share"), plainFolders())
+	if err != nil {
+		return err
+	}
+	defer remove()
+	if share != "" {
+		args = append(args, "-L", share)
+	}
+	if err = d.run(ctx, "initdb", args...); err != nil {
 		return err
 	}
 	// Антивірус може на мить тримати щойно створені файли.
-	var err error
 	for range 20 {
 		if err = os.Rename(draft, d.Data); err == nil {
 			return nil
@@ -93,6 +106,39 @@ func (d *Database) create(ctx context.Context) error {
 		time.Sleep(250 * time.Millisecond)
 	}
 	return err
+}
+
+// plainShare готує initdb службові файли там, де шлях складається лише з латиниці.
+// Шлях до них initdb вставляє в команду SQL мовою Windows, а база чекає UTF-8, тому для
+// «C:\Users\Ігор» створення бази зривалося. Коротке ім'я теки рятує не завжди: Windows
+// може їх не створювати. Порожній шлях означає, що копія не потрібна.
+func plainShare(source string, folders []string) (share string, remove func(), err error) {
+	remove = func() {}
+	if _, err = os.Stat(source); err != nil || isPlain(systemPath(source)) {
+		return "", remove, nil
+	}
+	for _, folder := range folders {
+		if folder == "" || !isPlain(folder) {
+			continue
+		}
+		var temporary string
+		if temporary, err = os.MkdirTemp(folder, "SEO Auditor "); err != nil {
+			continue
+		}
+		clean := func() { _ = os.RemoveAll(temporary) }
+		// Із цих файлів створюється база, тож іншим користувачам комп'ютера їх міняти не можна.
+		if err = protect(temporary); err == nil {
+			if err = os.CopyFS(filepath.Join(temporary, "share"), os.DirFS(source)); err == nil {
+				return filepath.Join(temporary, "share"), clean, nil
+			}
+		}
+		clean()
+	}
+	return "", remove, fmt.Errorf("не вдалося підготувати файли бази в теці з латинською назвою: %w", cmp.Or(err, fs.ErrNotExist))
+}
+
+func isPlain(path string) bool {
+	return !strings.ContainsFunc(path, func(r rune) bool { return r > unicode.MaxASCII })
 }
 
 func (d *Database) launch(ctx context.Context) error {

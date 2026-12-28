@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -103,5 +105,59 @@ func TestInterruptedFirstLaunchStartsOver(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(database.Data + ".*"); len(left) != 0 {
 		t.Fatalf("лишилися чернетки або пароль: %v", left)
+	}
+}
+
+// Програму встановлено в теку користувача з кирилицею в імені: так було, коли initdb
+// відповідав «invalid byte sequence for encoding "UTF8"» і програма не відкривалася.
+func TestDatabaseStartsFromCyrillicFolder(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("мова шляхів важлива лише для Windows")
+	}
+	dir := filepath.Join(t.TempDir(), "Пользователь 2")
+	database := testDatabase(t, filepath.Join(dir, "SEO Auditor"))
+	program := filepath.Join(dir, "Programs", "SEO Auditor", "pgsql")
+	if err := os.CopyFS(program, os.DirFS(filepath.Dir(database.Bin))); err != nil {
+		t.Fatal(err)
+	}
+	database.Bin = filepath.Join(program, "bin")
+	if err := database.Start(t.Context()); err != nil {
+		log, _ := os.ReadFile(database.Log)
+		t.Fatalf("%v\n%s", err, log)
+	}
+	if err := database.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlainShareAvoidsNationalLetters(t *testing.T) {
+	plain, national := t.TempDir(), filepath.Join(t.TempDir(), "Ігор", "share")
+	for _, dir := range []string{filepath.Join(plain, "share", "timezone"), filepath.Join(national, "timezone")} {
+		if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "Kyiv"), []byte("зона"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, source := range []string{filepath.Join(plain, "share"), filepath.Join(plain, "немає")} {
+		if share, _, err := plainShare(source, []string{plain}); share != "" || err != nil {
+			t.Errorf("%s: копія не потрібна, а отримано %q, %v", source, share, err)
+		}
+	}
+	if isPlain(systemPath(national)) {
+		t.Skip("Windows дала теці коротке ім'я, копія не потрібна")
+	}
+	missing := filepath.Join(plain, "missing")
+	share, remove, err := plainShare(national, []string{"", national, missing, plain})
+	if err != nil || !isPlain(share) || filepath.Dir(filepath.Dir(share)) != plain {
+		t.Fatalf("копія службових файлів: %q, %v", share, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(share, "timezone", "Kyiv")); err != nil || string(raw) != "зона" {
+		t.Fatalf("у копії: %q, %v", raw, err)
+	}
+	remove()
+	if left, _ := filepath.Glob(filepath.Join(plain, "SEO Auditor*")); len(left) != 0 {
+		t.Fatalf("лишилася копія: %v", left)
+	}
+	if _, _, err = plainShare(national, []string{missing}); err == nil {
+		t.Fatal("немає теки для копії, а помилки не видно")
 	}
 }

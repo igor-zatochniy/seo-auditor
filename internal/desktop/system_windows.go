@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"unicode"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -24,7 +23,7 @@ func hideConsole(command *exec.Cmd) {
 // systemPath повертає шлях, який прочитає PostgreSQL: він розуміє лише літери мови Windows.
 // Тому «C:\Users\Ігор» замінюється коротким системним іменем на зразок C:\Users\1F2A~1.
 func systemPath(path string) string {
-	if !strings.ContainsFunc(path, func(r rune) bool { return r > unicode.MaxASCII }) {
+	if isPlain(path) {
 		return path
 	}
 	long, err := windows.UTF16PtrFromString(path)
@@ -40,6 +39,32 @@ func systemPath(path string) string {
 		return filepath.Join(systemPath(dir), filepath.Base(path))
 	}
 	return path
+}
+
+// readablePath каже, що робити, коли в шляху є літери не мови Windows, наприклад кирилиця
+// в англійській Windows, а короткого імені немає: PostgreSQL отримав би замість них «?».
+func readablePath(paths ...string) error {
+	for _, path := range paths {
+		if text, err := windows.UTF16FromString(systemPath(path)); err != nil || !fitsSystemLanguage(text) {
+			return fmt.Errorf("база даних не може прочитати шлях «%s». Візьміть портативну версію програми й розпакуйте її в теку з латинською назвою, наприклад C:\\SEO", path)
+		}
+	}
+	return nil
+}
+
+var wideCharToMultiByte = windows.NewLazySystemDLL("kernel32.dll").NewProc("WideCharToMultiByte")
+
+func fitsSystemLanguage(text []uint16) bool {
+	const systemLanguage, noBestFit = 0, 0x400 // CP_ACP, WC_NO_BEST_FIT_CHARS
+	var replaced int32
+	size, _, _ := wideCharToMultiByte.Call(systemLanguage, noBestFit, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)), 0, 0, 0, uintptr(unsafe.Pointer(&replaced)))
+	// Коли мова Windows — UTF-8, перевірка недоступна й не потрібна.
+	return size == 0 || replaced == 0
+}
+
+// plainFolders — теки, шлях до яких не залежить від імені користувача.
+func plainFolders() []string {
+	return []string{os.Getenv("ProgramData"), os.Getenv("PUBLIC"), os.TempDir()}
 }
 
 // programJob закривається разом із програмою, навіть якщо вона завершилася аварійно.
