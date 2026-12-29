@@ -78,6 +78,11 @@ dialog.run-dialog{width:min(480px,calc(100% - 32px));max-height:80vh;padding:26p
 .group-head h2{flex:1;display:flex;padding-left:12px;font-size:14px;font-weight:400;color:var(--muted)}.group-head h2>span:first-child{flex:1}.sum{margin-left:auto}
 .group-fresh h2{color:var(--amber)}.group-hot h2>span:first-child{color:var(--red-text)}.sum{color:var(--muted)}
 .fold{flex:1;justify-content:flex-start;gap:6px;min-height:34px;margin-left:-12px;margin-right:-12px;padding:0 12px;border:0;border-radius:7px;background:transparent;color:var(--muted)}.fold:hover{color:var(--ink);background:var(--raised)}.fold .icon{width:14px;height:14px;transition:transform .15s}.fold[aria-expanded=true] .icon{transform:rotate(90deg)}
+/* Порядок плану: за балами або за цінністю сторінок */
+.order{display:flex;flex-wrap:wrap;gap:2px;margin-bottom:10px;padding-left:12px}
+.order button{min-height:34px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--muted);font-size:14px}
+.order button:hover{color:var(--ink);background:var(--raised)}.order button[aria-pressed=true]{color:var(--ink);background:var(--raised);font-weight:500}
+.order .group-about{flex-basis:100%;margin:6px 0 0}
 .group-about{margin:0 0 6px;padding:0 12px;color:var(--muted);font-size:14px}
 .fix{display:flex;align-items:stretch;border-radius:8px}
 .fix:hover{background:var(--surface)}.fix.current{background:var(--raised)}

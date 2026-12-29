@@ -473,7 +473,12 @@ func (s *webServer) overview(w http.ResponseWriter, r *http.Request) {
 		webDBError(w, err)
 		return
 	}
-	writeWebJSON(w, 200, map[string]any{"run": run, "overview": overview, "plan": plan, "since": since, "checking": checking, "newer": newer, "weights": scoreWeights})
+	values, err := loadValues(ctx, s.pool, id, overview)
+	if err != nil {
+		webDBError(w, err)
+		return
+	}
+	writeWebJSON(w, 200, map[string]any{"run": run, "overview": overview, "plan": plan, "since": since, "checking": checking, "newer": newer, "weights": scoreWeights, "values": values})
 }
 
 func (s *webServer) savePlan(w http.ResponseWriter, r *http.Request) {
