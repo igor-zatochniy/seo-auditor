@@ -108,3 +108,19 @@ test("addresses can be pasted without https and as a list", () => {
   for (const text of ["слово", "ftp://a.test", "https://user:pass@a.test/", "javascript:alert(1)"]) assert.equal(plan.parseAddresses(text).good.length, 0, text);
   assert.deepEqual(plan.parseAddresses("чай.укр").good, ["https://xn--80as4b.xn--j1amh/"]);
 });
+
+test("the value of pages gives the plan a second order and leaves the first one as it was", () => {
+  const issues = [issue("description", 2, {count: 200, pages: 200}), issue("noindex", 0.1, {priority: "high"}), issue("headers", 0.6, {priority: "low", site: true}), issue("h1", 0.4), issue("noindex-low", 0, {key: "noindex", priority: "low", review: true}), issue("broken_links", 0.2, {priority: "high"})];
+  const values = {basis: "money", currency: "USD", total: 1000, issues: {description: {value: 10, points: 0.05, place: 5}, noindex: {value: 400, points: 20, place: 1}, headers: {value: 0, points: 0.6, place: 3}, h1: {value: 300, points: 1.5, place: 2}, "noindex-low": {value: 5, points: 0, place: 6}, broken_links: {value: 50, points: 0.5, place: 4}}};
+  const since = {fresh: {broken_links: 1}, gone: {count: 1, issues: ["broken_links"], rows: [{page: 1, url: "https://shop.test/a", http: "404"}]}};
+  assert.deepEqual(names(plan.board({issues, values}).groups), names(plan.board({issues}).groups));
+  assert.deepEqual(names(plan.board({issues, byValue: true}).groups), names(plan.board({issues}).groups), "без імпорту перемикати нічого");
+  const board = plan.board({issues, values, since, byValue: true, started: "2026-12-01T10:00:00Z"});
+  assert.deepEqual(plan.order(board.groups).map(item => item.id), ["noindex", "h1", "headers", "broken_links", "description"]);
+  assert.deepEqual(names(board.groups), {best: ["noindex", "h1", "headers", "broken_links"], small: ["description"], review: ["noindex-review"]});
+  assert.equal(plan.headline({now: 97, after: 97.1, picked: board.groups.best, groups: board.groups, byValue: true}).title, "4 правки додадуть менше бала");
+  // Рівні однієї перевірки складаються і в цьому порядку.
+  const [chain] = plan.board({issues: [issue("chain", 1, {priority: "critical"}), issue("chain-high", 1, {key: "chain", priority: "high"})], byValue: true, values: {...values, issues: {chain: {value: 100, points: 1, place: 2}, "chain-high": {value: 50, points: 2, place: 1}}}}).items;
+  assert.deepEqual([chain.value, chain.worth, chain.place], [150, 3, 1]);
+  assert.deepEqual([plan.worth(values, 1234.5).replace(/\s/g, " "), plan.worth({basis: "clicks"}, 1234).replace(/\s/g, " "), plan.worthShare(values, 400), plan.worthShare(values, 4)], ["1 235 $", "1 234 кліки", "40%", "менше 1%"]);
+});

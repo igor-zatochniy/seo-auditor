@@ -7,7 +7,7 @@
   const root = document.getElementById("audit"), data = document.getElementById("data");
   const STAGES = ["plan", "work", "result", "data"];
   const PRIORITIES = ["critical", "high", "medium", "low"];
-  const state = {run: null, overview: null, plan: new Map(), since: null, checking: null, newer: null, stage: "plan", picked: new Set(), notes: {}, sel: "", tile: null, map: false, whole: false, open: new Set(), rows: null, compare: null, undo: null, check: null};
+  const state = {run: null, overview: null, plan: new Map(), since: null, checking: null, newer: null, stage: "plan", picked: new Set(), notes: {}, sel: "", tile: null, map: false, whole: false, open: new Set(), rows: null, compare: null, undo: null, check: null, values: null, byValue: false};
   const parts = {};
   let board = {items: [], working: [], groups: {}};
 
@@ -22,7 +22,7 @@
   const idsOf = items => [...new Set(items.flatMap(item => item.ids))];
   const setPlan = list => {
     state.plan = new Map(list.map(item => [item.id, item]));
-    board = M.board({issues: issues(), plan: state.plan, since: state.since, started: state.run.started_at});
+    board = M.board({issues: issues(), plan: state.plan, since: state.since, started: state.run.started_at, values: state.values, byValue: state.byValue});
     window.seo.currentSite(state.overview.site_key, state.newer ? null : {score: state.overview.score, fresh: board.groups.fresh.length > 0, running: false});
   };
   // Стан правки визначає та її частина, що далі від завершення.
@@ -60,6 +60,7 @@
     const answer = await api(`/api/audits/${id}/overview`);
     if (answer.parent) { location.replace(`/audits/${answer.parent}#work`); return false; }
     state.run = answer.run; state.overview = answer.overview; state.since = answer.since; state.checking = answer.checking; state.newer = answer.newer; state.compare = null;
+    state.values = answer.values || null; state.byValue = Boolean(state.values) && savedOrder() === "value";
     setPlan(answer.plan);
     state.picked = new Set((savedPicks() || M.starters(board.groups)).filter(key => free().some(item => item.id === key)));
     document.title = `${state.overview.label} · SEO Auditor`;
@@ -67,6 +68,19 @@
   }
   const PICKS = "seo-picks-" + id;
   function savedPicks() { try { return JSON.parse(sessionStorage.getItem(PICKS)); } catch { return null; } }
+  // Порядок плану — звичка людини, а не властивість аудиту.
+  const ORDER = "seo-plan-order";
+  function savedOrder() { try { return localStorage.getItem(ORDER); } catch { return null; } }
+  function orderBy(byValue) {
+    if (state.byValue === byValue) return;
+    try { localStorage.setItem(ORDER, byValue ? "value" : "points"); } catch {}
+    const chosen = new Set(idsOf(picked()));
+    state.byValue = byValue;
+    setPlan([...state.plan.values()]);
+    // Набір вибраних правок лишається тим самим, хоча зниклі сторінки в іншому порядку стоять інакше.
+    state.picked = new Set(free().filter(item => item.ids.some(key => chosen.has(key))).map(item => item.id));
+    savePicks(); draw();
+  }
   function savePicks() { try { sessionStorage.setItem(PICKS, JSON.stringify([...state.picked])); } catch {} }
 
   // ---------- Каркас ----------
@@ -175,7 +189,7 @@
         fixed.length ? `Перевірити ${M.fixesTaken(fixed.length)}` : "Перевірити виправлене", fixed.length ? recheck : null);
     }
     if (!free().length) return show(work.length ? "Усі правки вже в роботі" : board.groups.off.length || board.groups.review.length ? "Виправляти нічого" : "Проблем не знайдено", "");
-    const {title, about} = M.headline({now, working: planned, after, picked: chosen, groups: board.groups, partial: Boolean(state.overview.partial || state.run.resumable), since: state.since, date: state.since ? new Date(state.since.at).toLocaleDateString("uk-UA") : ""});
+    const {title, about} = M.headline({now, working: planned, after, picked: chosen, groups: board.groups, partial: Boolean(state.overview.partial || state.run.resumable), since: state.since, date: state.since ? new Date(state.since.at).toLocaleDateString("uk-UA") : "", byValue: state.byValue});
     show(title, about, chosen.length ? "Взяти в роботу" : "Виберіть правки", chosen.length ? take : null);
   }
 
@@ -187,7 +201,7 @@
       return {key: who, title, items, open: true, action: ["Копіювати завдання", () => copyFor(items, `Завдання скопійовано: ${M.fixes(items.length)}`)]};
     }).filter(group => group.items.length);
     const g = board.groups, sum = items => M.gain(M.total(items));
-    return [["fresh", "Нове з минулого аудиту", ""], ["hot", "Серйозне", sum(g.hot)], ["best", "Покращення", sum(g.best)], ["spot", "Точкові помилки", sum(g.spot)], ["small", `Дрібниці, ${g.small.length}`, sum(g.small)], ["review", `Перевірте намір, ${g.review.length}`, ""], ["off", `Не критично, ${g.off.length}`, ""]]
+    return [["fresh", "Нове з минулого аудиту", ""], ["hot", "Серйозне", sum(g.hot)], ["best", state.byValue ? "Найцінніше" : "Покращення", state.byValue ? "" : sum(g.best)], ["spot", "Точкові помилки", sum(g.spot)], ["small", `${state.byValue ? "Решта" : "Дрібниці"}, ${g.small.length}`, state.byValue ? "" : sum(g.small)], ["review", `Перевірте намір, ${g.review.length}`, ""], ["off", `Не критично, ${g.off.length}`, ""]]
       .map(([key, title, value]) => ({key, title, value, items: g[key], fold: FOLDED.includes(key), open: !FOLDED.includes(key) || state.open.has(key),
         about: key === "review" ? "Це може бути правильним налаштуванням, тому на оцінку не впливає." : key === "off" ? "Ви вирішили цього не виправляти. В оцінці ці знахідки враховано." : ""})).filter(group => group.items.length);
   }
@@ -201,12 +215,16 @@
   }
   function row(item, group) {
     const work = state.stage === "work", current = item.id === state.sel && !state.tile, plain = group.key === "review" || group.key === "off";
-    const [tone, text] = work ? status(item) : ["", group.key === "fresh" || plain ? "" : M.gain(item.points)];
+    const [tone, text] = work ? status(item) : ["", group.key === "fresh" || plain ? "" : !state.byValue ? M.gain(item.points) : item.value > 0 || !item.site ? M.worth(state.values, item.value) : "весь сайт"];
     return h("div", {class: "fix" + (current ? " current" : "")}, plain ? h("span", {class: "fix-check"}) : h("label", {class: "fix-check"}, h("input", {type: "checkbox", checked: work ? isFixed(item) : state.picked.has(item.id), "data-key": "check-" + item.id, "aria-label": `${work ? "Виправлено" : "Додати до плану"}: ${item.act}`, onchange: () => toggle(item.id)})),
       h("button", {type: "button", "data-key": "fix-" + item.id, "aria-current": current ? "true" : null, onclick: () => select(item.id)}, h("span", {class: "fix-text"}, h("b", null, item.act), h("span", null, M.where(item))), h("span", {class: "fix-value " + tone}, text)));
   }
   function drawList() {
     const o = state.overview, list = [], found = groups();
+    if (state.values && state.stage === "plan") list.push(h("div", {class: "order", role: "group", "aria-label": "Порядок правок"},
+      button("За балами", () => orderBy(false), "", {"aria-pressed": String(!state.byValue), "data-key": "order-points"}),
+      button(state.values.basis === "money" ? "За грошима" : "За кліками", () => orderBy(true), "", {"aria-pressed": String(state.byValue), "data-key": "order-value"}),
+      state.byValue && h("p", {class: "group-about"}, `Число — скільки сторінки з цією проблемою приносять із Google за місяць. Дані від ${new Date(state.values.imported_at).toLocaleDateString("uk-UA")}.`)));
     const fold = key => { if (!state.open.delete(key)) state.open.add(key); draw(); };
     for (const group of found) {
       const name = [h("span", null, group.title), group.value && h("span", {class: "sum"}, group.value)];
@@ -397,6 +415,7 @@
     const more = item.count > 50 ? `Показати 50 із ${number(item.count)}` : limit ? `Показати ще ${number(rows.length - shown.length)}` : `Показати сторінки, ${number(rows.length)}`;
     fill(parts.detail, h("div", null, h("h2", null, item.act), h("p", {class: "why"}, item.why)),
       proof(item), entry?.state === "unverified" && h("p", {class: "warn"}, entry.reason), h("p", null, item.fix), item.summary && h("p", {class: "muted"}, item.summary),
+      state.values && item.value > 0 && h("p", {class: "muted"}, `Ці сторінки приносять із Google ${M.worth(state.values, item.value)} за місяць, ${M.worthShare(state.values, item.value)} цінності сайту. Це не прогноз прибутку від правки.`),
       h("div", null, shown.length > 0 && h("ul", {class: "where", "aria-label": "Де саме"}, shown.map(row => h("li", null, !alike && link(row.url, place(row.url)), !alike && row.http && row.http !== "200" && h("b", null, row.http), evidence(row) && h("small", null, evidence(row))))),
         rows.length > shown.length ? button(more, () => { state.rows = 50; drawDetail(); }, "quiet") : item.count > rows.length && h("a", {class: "more", href: `/api/audits/${id}/export/issues-csv`}, `Усі ${number(item.count)} у CSV`)),
       !plain && h("label", {class: "note-field"}, "Нотатка для виконавця", note),
@@ -486,7 +505,8 @@
     const mine = who => [...picked(), ...working()].filter(item => item.who === who);
     const map = () => { if (state.stage !== "plan" && state.stage !== "work") go("plan"); state.whole = true; showMap(!state.map); };
     const commands = [picked().length && ["Взяти вибране в роботу", take], working().some(isFixed) && ["Перевірити виправлене", recheck], ["Скопіювати завдання розробнику", () => copyFor(mine("dev"), "Завдання розробнику скопійовано")],
-      ["Скопіювати завдання контент-менеджеру", () => copyFor(mine("content"), "Завдання контент-менеджеру скопійовано")], ["Повторити аудит цього сайту", guard(repeat)], [state.map ? "Сховати карту сайту" : "Показати карту сайту", map]].filter(Boolean).map(([title, run]) => ({title, run, kind: "Команда"}));
+      ["Скопіювати завдання контент-менеджеру", () => copyFor(mine("content"), "Завдання контент-менеджеру скопійовано")], ["Повторити аудит цього сайту", guard(repeat)], [state.map ? "Сховати карту сайту" : "Показати карту сайту", map],
+      state.values && [state.byValue ? "Упорядкувати план за балами" : `Упорядкувати план за ${state.values.basis === "money" ? "грошима" : "кліками"}`, () => { go("plan"); orderBy(!state.byValue); }]].filter(Boolean).map(([title, run]) => ({title, run, kind: "Команда"}));
     for (const [title, keys] of [["Вибрати рекомендовані правки", M.starters(board.groups)], ["Вибрати всі правки", free().map(item => item.id)], ["Зняти вибір з усіх правок", []]]) commands.push({title, kind: "Команда", run: () => { go("plan"); pick(keys); }, quiet: true});
     for (const [key, title] of [["plan", "Показати план"], ["work", "Показати роботу"], ["result", "Показати результат"], ["data", "Показати всі дані"]]) if (key !== state.stage) commands.push({title, kind: "Перехід", run: () => go(key)});
     for (const item of [...Object.values(board.groups).flat(), ...working()]) commands.push({title: item.act, words: `${item.title} ${item.key} ${item.key.replaceAll("_", " ")} ${(item.rows || []).slice(0, 5).map(entry => entry.http).join(" ")}`, kind: "Правка", run: () => openFix(item), quiet: true});

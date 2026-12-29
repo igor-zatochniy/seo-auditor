@@ -24,6 +24,13 @@
     return "+" + (Math.round(points * 10) / 10).toLocaleString("uk-UA");
   }
 
+  // Цінність сторінок з імпорту: гроші у валюті сайту або кліки за звичайний місяць.
+  const worth = (values, value) => values.basis === "money" ? new Intl.NumberFormat("uk-UA", {style: "currency", currency: values.currency, currencyDisplay: "narrowSymbol", maximumFractionDigits: 0}).format(value) : plural(Math.round(value), "клік", "кліки", "кліків");
+  function worthShare(values, value) {
+    const share = 100 * value / values.total;
+    return share > 0 && share < 1 ? "менше 1%" : `${Math.round(share)}%`;
+  }
+
   const lower = text => text.charAt(0).toLocaleLowerCase("uk") + text.slice(1);
   const total = items => items.reduce((sum, item) => sum + item.points, 0);
   const serious = item => item.priority === "critical" || item.priority === "high";
@@ -39,6 +46,7 @@
       const [first, second] = RANK[issue.priority] < RANK[same.priority] ? [issue, same] : [same, issue];
       const targets = [...new Set([...(first.targets || []), ...(second.targets || [])])];
       items.set(id, {...first, id, ids: [...same.ids, issue.id], count: first.count + second.count, points: first.points + second.points, share: Math.min(1, first.share + second.share), targets,
+        ...(first.value == null ? {} : {value: first.value + second.value, worth: first.worth + second.worth, place: Math.min(first.place, second.place)}),
         pages: targets.length ? Math.max(targets.length, first.pages, second.pages) : first.pages + second.pages, rows: [...(first.rows || []), ...(second.rows || [])].slice(0, 50),
         once: first.once || second.once, local: first.local && second.local, site: first.site || second.site});
     }
@@ -59,8 +67,11 @@
   const isActive = (item, plan) => item.ids.some(id => ACTIVE.has(plan.get(id)?.state));
   // board складає план: групи правок у тому порядку, в якому їх варто робити.
   // plan — рішення людини щодо знахідок, since — що змінилося від попереднього аудиту.
-  function board({issues, plan = new Map(), since = null, started = ""}) {
+  // values — цінність сторінок з імпорту, byValue — складати план за нею, а не за балами.
+  function board({issues, plan = new Map(), since = null, started = "", values = null, byValue = false}) {
+    if (values) issues = issues.map(issue => { const {value = 0, points = 0, place = 0} = values.issues[issue.id] || {}; return {...issue, value, worth: points, place}; });
     const items = merge(issues), gone = since?.gone, groups = {fresh: [], hot: [], best: [], spot: [], small: [], review: [], off: []};
+    byValue = byValue && Boolean(values);
     for (const item of items) item.fresh = item.ids.reduce((sum, id) => sum + (since?.fresh?.[id] || 0), 0);
     const lost = item => Boolean(gone) && item.ids.some(id => gone.issues.includes(id));
     // «Не критично» діє й далі, доки серед відкладеного не з'явиться нове.
@@ -74,6 +85,7 @@
       if (isActive(item, plan)) working.push(item);
       else if (dismissed(item)) groups.off.push(item);
       else if (item.review) groups.review.push(item);
+      else if (byValue) soft.push(item);
       else if (lost(item)) owners.push(item);
       else if (item.fresh) groups.fresh.push(item);
       else if (!serious(item)) soft.push(item);
@@ -83,10 +95,12 @@
     const taken = working.filter(lost), one = owners.length ? goneItem(gone, owners) : taken.length ? goneItem(gone, taken) : null;
     if (owners.length) groups.fresh.unshift(one);
     else if (one) working = [one, ...working.filter(item => !taken.includes(item))];
+    // За цінністю це один список: порядок у ньому важливіший за рівні.
+    if (byValue) soft.sort((a, b) => b.worth - a.worth || a.place - b.place);
     // Покращення разом дають 90% решти балів, далі починаються дрібниці.
     let gained = 0;
     for (const item of soft) {
-      if (gained < total(soft) * 0.9 && item.points >= 0.1) { groups.best.push(item); gained += item.points; }
+      if (byValue ? item.worth >= 0.1 : gained < total(soft) * 0.9 && item.points >= 0.1) { groups.best.push(item); gained += item.points; }
       else groups.small.push(item);
     }
     return {items: one ? [...items, one] : items, working, groups};
@@ -96,7 +110,7 @@
   const order = groups => [...groups.fresh, ...groups.hot, ...groups.best, ...groups.spot, ...groups.small];
 
   // Головне речення над планом і пояснення під ним. working — прогноз для правок, які вже в роботі.
-  function headline({now, working = null, after, picked, groups, since, date = "", partial = false}) {
+  function headline({now, working = null, after, picked, groups, since, date = "", partial = false, byValue = false}) {
     const from = working ?? now, more = working == null ? "" : "Ще ";
     const free = order(groups), n = picked.length, rise = now == null ? 0 : whole(after) - whole(from);
     const verb = (one, many) => n % 10 === 1 && n % 100 !== 11 ? one : many;
@@ -109,6 +123,7 @@
       const one = groups.fresh[0];
       return {title: groups.fresh.length === 1 ? `Нове: ${lower(one.title)}` : `Нових проблем: ${num(groups.fresh.length)}`, about};
     }
+    if (byValue) return {title: promise, about: "Спершу правки на сторінках, які приносять найбільше з Google."};
     // Про сайт, перевірений частково, такого не скажеш.
     if (now >= 90 && !partial && !groups.hot.length && !free.some(item => item.points >= 3)) return {title: "Сайт у порядку", about: n ? promise + "." : ""};
     const share = Math.round(100 * total(picked) / Math.max(0.01, total(free))), rest = free.length > n;
@@ -217,7 +232,7 @@
     return {good, bad};
   }
 
-  const api = {parseAddresses, RANK, num, plural, fixes, fixesTaken, balls, pageWord, forecast, whole, lower, gain, total, merge, isActive, board, starters, order, headline, where, tiles, everywhere, worst, tileTone, task, firstLine, path, recheckScope};
+  const api = {parseAddresses, RANK, num, plural, fixes, fixesTaken, balls, pageWord, forecast, whole, lower, gain, worth, worthShare, total, merge, isActive, board, starters, order, headline, where, tiles, everywhere, worst, tileTone, task, firstLine, path, recheckScope};
   if (typeof window !== "undefined") window.seoPlan = api;
   if (typeof module !== "undefined") module.exports = api;
 })();
