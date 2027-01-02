@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/igor-zatochniy/seo-auditor/internal/geo"
 )
 
 // aiSearchBots — боти, без яких сторінка не з'явиться у відповідях пошуку зі ШІ.
@@ -138,7 +136,7 @@ func aiSearchBlockedSummary(ctx context.Context, q reportQuerier, id string) (st
 	if err != nil || pages == 0 {
 		return "", err
 	}
-	var blocked, open, training []string
+	var blocked, open []string
 	for _, bot := range aiSearchBots {
 		if slices.ContainsFunc(blocks, func(b aiBotBlock) bool { return b.Token == bot.token }) {
 			blocked = append(blocked, bot.token)
@@ -146,15 +144,9 @@ func aiSearchBlockedSummary(ctx context.Context, q reportQuerier, id string) (st
 			open = append(open, bot.token)
 		}
 	}
-	var restricted []string
-	if err = q.QueryRow(ctx, `SELECT COALESCE(array_agg(DISTINCT p->>'token'),'{}') FROM audit_results r CROSS JOIN LATERAL `+aiPoliciesSQL+` p
-		WHERE r.run_id=$1 AND `+fmt.Sprintf(issueIndexableScope, "r")+` AND p->>'status'='blocked'`, id).Scan(&restricted); err != nil {
+	training, err := closedTrainingBots(ctx, q, id)
+	if err != nil {
 		return "", err
-	}
-	for _, spec := range geo.SupportedAIPolicySpecs {
-		if spec.Purpose != "search" && slices.Contains(restricted, spec.Token) {
-			training = append(training, spec.Token)
-		}
 	}
 	var parts []string
 	if len(blocked) > 0 {

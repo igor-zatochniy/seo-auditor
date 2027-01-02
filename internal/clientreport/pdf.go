@@ -257,7 +257,7 @@ func (f *pdfFont) write(objects *pdfObjects, number int) error {
 		"/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"+letters.String()+"endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"))
 }
 
-func (f *pdfFile) bytes(title string) ([]byte, error) {
+func (f *pdfFile) bytes(title string, language Language) ([]byte, error) {
 	objects := &pdfObjects{}
 	objects.out.WriteString("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
 	catalog, tree, info := objects.reserve(), objects.reserve(), objects.reserve()
@@ -287,7 +287,7 @@ func (f *pdfFile) bytes(title string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	objects.write(catalog, fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R /Lang (uk-UA) /ViewerPreferences << /DisplayDocTitle true >> >>", tree))
+	objects.write(catalog, fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R /Lang (%s) /ViewerPreferences << /DisplayDocTitle true >> >>", tree, language.pick("uk-UA", "en")))
 	objects.write(tree, fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", kids.String(), len(f.pages)))
 	objects.write(info, fmt.Sprintf("<< /Title %s /Creator (SEO Auditor) /Producer (SEO Auditor) >>", pdfString(title)))
 	start := objects.out.Len()

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sampleReport(fixes int) Report {
@@ -88,6 +89,65 @@ func TestReportPDF(t *testing.T) {
 		if text := readPDF(t, content); !strings.Contains(text, "<0441>") || !strings.Contains(text, "] TJ ET") {
 			t.Error("у тексті не можна шукати")
 		}
+	}
+}
+
+func TestReportInEnglish(t *testing.T) {
+	ukrainian, english := sampleReport(3), sampleReport(3)
+	english.Language = English
+	for _, report := range []struct {
+		data  Report
+		lang  string
+		title string
+	}{{ukrainian, "/Lang (uk-UA)", "SEO-аудит: магазин.укр, 1 січня 2027"}, {english, "/Lang (en)", "SEO audit: магазин.укр, 1 січня 2027"}} {
+		content, err := report.data.PDF()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(content, []byte(report.lang)) || !bytes.Contains(content, []byte(pdfString(report.title))) {
+			t.Errorf("немає %s або назви «%s»", report.lang, report.title)
+		}
+	}
+	day := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	for want, got := range map[string]string{
+		"2 січня 2027": Ukrainian.Date(day), "2 January 2027": English.Date(day), "1" + nbsp + "484 сторінки": Ukrainian.Count(1484, Page), "1,484 pages": English.Count(1484, Page),
+		"1 page": English.Count(1, Page), "21 pages": English.Count(21, Page), "+6,1": Ukrainian.Gain(6.13), "+6.1": English.Gain(6.13), "<0.1": English.Gain(0.01),
+	} {
+		if got != want {
+			t.Errorf("«%s», очікується «%s»", got, want)
+		}
+	}
+}
+
+func TestAISearchPage(t *testing.T) {
+	pages := regexp.MustCompile(`/Type /Page /Parent`)
+	count := func(report Report) (int, []byte) {
+		t.Helper()
+		content, err := report.PDF()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(pages.FindAll(content, -1)), content
+	}
+	report := sampleReport(0)
+	before, _ := count(report)
+	report.AI = &AISearch{Summary: "Закрито для: Perplexity.", Notes: []string{"Примітка"}, Bots: []AIBot{{Service: "ChatGPT", Token: "OAI-SearchBot", Access: AccessOpen}, {Service: "Perplexity", Token: "PerplexityBot", Access: AccessPartly, Detail: "Закрито 3 сторінки"},
+		{Service: "Claude", Token: "Claude-SearchBot", Access: AccessUnknown}, {Service: "Google", Token: "Googlebot", Access: AccessClosed}}}
+	for i := range 40 {
+		report.AI.Queries = append(report.AI.Queries, AIQuery{Text: strings.Repeat("довгий запит ", 9)}, AIQuery{Text: "запит", Page: fmt.Sprintf("https://example.com/blog/%d", i)})
+	}
+	// Розділ стає в кінець плану і займає щонайбільше ще одну сторінку, хоч би скільки було запитів.
+	after, content := count(report)
+	if after < before || after > before+1 {
+		t.Errorf("сторінок було %d, стало %d", before, after)
+	}
+	if links := bytes.Count(content, []byte("/URI (https://example.com/blog/")); links < 2 || links > maxCoveredQueries {
+		t.Errorf("посилань на сторінки: %d", links)
+	}
+	// Без правок розділ не стає на першу сторінку.
+	report.Fixes, report.Reviews, report.AI.Queries = nil, nil, report.AI.Queries[:6]
+	if alone, _ := count(report); alone != 2 {
+		t.Errorf("сторінок без правок: %d", alone)
 	}
 }
 

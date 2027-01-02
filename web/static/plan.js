@@ -40,8 +40,14 @@
   const keyPages = item => Object.values(item.kinds || {}).reduce((sum, count) => sum + count, 0);
   // Google не покаже категорію, послугу або головну: з цього починають.
   const urgent = item => Boolean(item.hidden) && keyPages(item) > 0;
-  // Важлива проблема серйозна, коли вона масова, дорога, на ключовій сторінці або ховає сторінки від Google.
-  const hot = item => item.count >= 10 || item.pages >= 10 || item.points >= 2 || keyPages(item) > 0 || Boolean(item.hidden) && item.pages >= 3;
+  // Сторінку не бачить Google або відвідувач, хай навіть вона одна.
+  const DEAD_ENDS = new Set(["broken_links", "http_4xx", "traffic_loss"]);
+  const blocks = item => serious(item) && (Boolean(item.hidden) || DEAD_ENDS.has(item.key) || item.key === "redirect_chain" && item.priority === "critical");
+  // Серйозна правка масова, дорога, на ключовій сторінці або ховає сторінки від Google.
+  const heavy = item => serious(item) && (item.count >= 10 || item.pages >= 10 || item.points >= 2 || keyPages(item) > 0 || Boolean(item.hidden) && item.pages >= 3);
+  const hot = item => blocks(item) || heavy(item) || item.points >= 2;
+  // На Google і покупця не впливає, тому завжди стоїть серед дрібниць.
+  const minor = item => item.key === "security_headers";
   function addKinds(a = {}, b = {}) {
     const sum = {...a};
     for (const [kind, count] of Object.entries(b)) sum[kind] = (sum[kind] || 0) + count;
@@ -82,7 +88,7 @@
   // values — цінність сторінок з імпорту, byValue — складати план за нею, а не за балами.
   function board({issues, plan = new Map(), since = null, started = "", values = null, byValue = false}) {
     if (values) issues = issues.map(issue => { const {value = 0, points = 0, place = 0} = values.issues[issue.id] || {}; return {...issue, value, worth: points, place}; });
-    const items = merge(issues), gone = since?.gone, groups = {fresh: [], hot: [], best: [], spot: [], small: [], review: [], off: []};
+    const items = merge(issues), gone = since?.gone, groups = {fresh: [], hot: [], spot: [], best: [], small: [], review: [], off: []};
     byValue = byValue && Boolean(values);
     for (const item of items) item.fresh = item.ids.reduce((sum, id) => sum + (since?.fresh?.[id] || 0), 0);
     const lost = item => Boolean(gone) && item.ids.some(id => gone.issues.includes(id));
@@ -91,7 +97,7 @@
       const said = item.ids.map(id => plan.get(id)).filter(entry => entry?.state === "ignored");
       return said.length > 0 && !((item.fresh || lost(item)) && said.every(entry => Date.parse(entry.changed_at) < Date.parse(started)));
     };
-    const soft = [], owners = [];
+    const soft = [], owners = [], last = [], dear = [];
     let working = [];
     for (const item of items) {
       if (isActive(item, plan)) working.push(item);
@@ -100,27 +106,32 @@
       else if (byValue) soft.push(item);
       else if (lost(item)) owners.push(item);
       else if (item.fresh) groups.fresh.push(item);
-      else if (!serious(item)) soft.push(item);
-      else (hot(item) ? groups.hot : groups.spot).push(item);
+      else if (minor(item)) last.push(item);
+      else if (hot(item)) { groups.hot.push(item); if (!serious(item)) dear.push(item); }
+      else if (serious(item)) groups.spot.push(item);
+      else soft.push(item);
     }
-    groups.hot.sort((a, b) => urgent(b) - urgent(a));
+    const rank = item => urgent(item) ? 0 : blocks(item) ? 1 : 2;
+    groups.hot.sort((a, b) => rank(a) - rank(b));
     // Зниклі сторінки лишаються однією правкою і в плані, і в роботі.
     const taken = working.filter(lost), one = owners.length ? goneItem(gone, owners) : taken.length ? goneItem(gone, taken) : null;
     if (owners.length) groups.fresh.unshift(one);
     else if (one) working = [one, ...working.filter(item => !taken.includes(item))];
     // За цінністю це один список: порядок у ньому важливіший за рівні.
     if (byValue) soft.sort((a, b) => b.worth - a.worth || a.place - b.place);
-    // Покращення разом дають 90% решти балів, далі починаються дрібниці.
-    let gained = 0;
+    // Покращення разом дають 90% решти балів, далі починаються дрібниці. Найдорожчі вже стоять серед серйозного.
+    const all = total(soft) + total(dear);
+    let gained = total(dear);
     for (const item of soft) {
-      if (byValue ? item.worth >= 0.1 : gained < total(soft) * 0.9 && item.points >= 0.1) { groups.best.push(item); gained += item.points; }
+      if (byValue ? item.worth >= 0.1 : gained < all * 0.9 && item.points >= 0.1) { groups.best.push(item); gained += item.points; }
       else groups.small.push(item);
     }
+    groups.small.push(...last);
     return {items: one ? [...items, one] : items, working, groups};
   }
   // З чого варто почати: нове, а якщо його немає, усе, крім дрібниць.
-  const starters = groups => (groups.fresh.length ? groups.fresh : [...groups.hot, ...groups.best, ...groups.spot]).map(item => item.id);
-  const order = groups => [...groups.fresh, ...groups.hot, ...groups.best, ...groups.spot, ...groups.small];
+  const starters = groups => (groups.fresh.length ? groups.fresh : [...groups.hot, ...groups.spot, ...groups.best]).map(item => item.id);
+  const order = groups => [...groups.fresh, ...groups.hot, ...groups.spot, ...groups.best, ...groups.small];
 
   // Головне речення над планом і пояснення під ним. working — прогноз для правок, які вже в роботі.
   function headline({now, working = null, after, picked, groups, since, date = "", partial = false, byValue = false}) {
@@ -138,7 +149,7 @@
     }
     if (byValue) return {title: promise, about: "Спершу правки на сторінках, які приносять найбільше з Google."};
     // Про сайт, перевірений частково, такого не скажеш.
-    if (now >= 90 && !partial && !groups.hot.length && !free.some(item => item.points >= 3)) return {title: "Сайт у порядку", about: n ? promise + "." : ""};
+    if (now >= 90 && !partial && !free.some(item => heavy(item) || item.points >= 3)) return {title: "Сайт у порядку", about: n ? promise + "." : ""};
     const share = Math.round(100 * total(picked) / Math.max(0.01, total(free))), rest = free.length > n;
     return {title: promise, about: !n ? "Програма одразу покаже нову оцінку." : !rest ? "Це всі знайдені проблеми." : `Це ${share}% можливих балів.${groups.small.length && starters(groups).every(id => picked.some(item => item.id === id)) ? " Решта дрібниці." : ""}`};
   }

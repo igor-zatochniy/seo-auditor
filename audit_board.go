@@ -15,9 +15,9 @@ import (
 // Однаковість перевіряє спільний набір прикладів web/tests/plan-order.json.
 
 const (
-	boardHot    = "hot"    // серйозне
-	boardBest   = "best"   // разом дають 90% решти балів
-	boardSpot   = "spot"   // серйозне, але на окремих сторінках
+	boardHot    = "hot"    // серйозне: сторінку не бачить Google або відвідувач чи втрачено багато балів
+	boardSpot   = "spot"   // важливі помилки на окремих сторінках
+	boardBest   = "best"   // покращення, які разом дають 90% решти балів
 	boardSmall  = "small"  // дрібниці
 	boardReview = "review" // може бути свідомим рішенням
 )
@@ -37,12 +37,26 @@ func (i *overviewIssue) keyPages() int {
 	return total
 }
 
+// deadEnds — відвідувач або Google потрапляє на помилку замість сторінки.
+var deadEnds = []string{"broken_links", "http_4xx", "traffic_loss"}
+
 // urgent — Google не покаже категорію, послугу або головну: з цього починають.
 func (i *overviewIssue) urgent() bool { return i.Hidden && i.keyPages() > 0 }
 
-func (i *overviewIssue) hot() bool {
-	return i.Count >= 10 || i.Pages >= 10 || i.Points >= 2 || i.keyPages() > 0 || i.Hidden && i.Pages >= 3
+// blocks — сторінку не бачить Google або відвідувач, хай навіть вона одна.
+func (i *overviewIssue) blocks() bool {
+	return i.serious() && (i.Hidden || slices.Contains(deadEnds, i.Key) || i.Key == "redirect_chain" && i.Priority == issueCritical)
 }
+
+// heavy — серйозна правка масова, дорога, на ключовій сторінці або ховає сторінки від Google.
+func (i *overviewIssue) heavy() bool {
+	return i.serious() && (i.Count >= 10 || i.Pages >= 10 || i.Points >= 2 || i.keyPages() > 0 || i.Hidden && i.Pages >= 3)
+}
+
+func (i *overviewIssue) hot() bool { return i.blocks() || i.heavy() || i.Points >= 2 }
+
+// minor — на Google і покупця не впливає, тому завжди стоїть серед дрібниць.
+func (i *overviewIssue) minor() bool { return i.Key == "security_headers" }
 
 func mergeIssues(issues []overviewIssue) []boardItem {
 	at := map[string]int{}
@@ -91,32 +105,39 @@ func mergeIssues(issues []overviewIssue) []boardItem {
 // Перші starters із них дають майже всі бали. ignored — знахідки, які людина відклала.
 func buildBoard(issues []overviewIssue, ignored map[string]bool) (fixes, reviews []boardItem, starters int) {
 	groups := map[string][]boardItem{}
-	var soft []boardItem
-	all := 0.0
+	var soft, minor []boardItem
+	all, gained := 0.0, 0.0 // бали покращень: усіх і тих, що вже серед перших правок
 	for _, item := range mergeIssues(issues) {
 		switch {
 		case slices.ContainsFunc(item.IDs, func(id string) bool { return ignored[id] }):
 		case item.Review:
 			item.Group = boardReview
 			reviews = append(reviews, item)
-		case !item.serious():
-			soft, all = append(soft, item), all+item.Points
+		case item.minor():
+			minor = append(minor, item)
 		case item.hot():
 			groups[boardHot] = append(groups[boardHot], item)
-		default:
+			if !item.serious() {
+				all, gained = all+item.Points, gained+item.Points
+			}
+		case item.serious():
 			groups[boardSpot] = append(groups[boardSpot], item)
+		default:
+			soft, all = append(soft, item), all+item.Points
 		}
 	}
 	slices.SortStableFunc(groups[boardHot], func(a, b boardItem) int {
 		rank := func(item boardItem) int {
-			if item.urgent() {
+			switch {
+			case item.urgent():
 				return 0
+			case item.blocks():
+				return 1
 			}
-			return 1
+			return 2
 		}
 		return cmp.Compare(rank(a), rank(b))
 	})
-	gained := 0.0
 	for _, item := range soft {
 		name := boardSmall
 		if gained < all*0.9 && item.Points >= 0.1 {
@@ -124,29 +145,57 @@ func buildBoard(issues []overviewIssue, ignored map[string]bool) (fixes, reviews
 		}
 		groups[name] = append(groups[name], item)
 	}
-	for _, name := range []string{boardHot, boardBest, boardSpot, boardSmall} {
+	groups[boardSmall] = append(groups[boardSmall], minor...)
+	for _, name := range []string{boardHot, boardSpot, boardBest, boardSmall} {
 		for _, item := range groups[name] {
 			item.Group = name
 			fixes = append(fixes, item)
 		}
-		if name == boardSpot {
+		if name == boardBest {
 			starters = len(fixes)
 		}
 	}
 	return fixes, reviews, starters
 }
 
+var (
+	homeNoun     = clientreport.Noun{One: "головна", Few: "головні", Many: "головних", EnglishOne: "the home page", EnglishMany: "home pages"}
+	categoryNoun = clientreport.Noun{One: "категорія", Few: "категорії", Many: "категорій", EnglishOne: "category", EnglishMany: "categories"}
+	serviceNoun  = clientreport.Noun{One: "послуга", Few: "послуги", Many: "послуг", EnglishOne: "service", EnglishMany: "services"}
+	addressNoun  = clientreport.Noun{One: "адреса", Few: "адреси", Many: "адрес", EnglishOne: "address", EnglishMany: "addresses"}
+	fixNoun      = clientreport.Noun{One: "правка", Few: "правки", Many: "правок", EnglishOne: "fix", EnglishMany: "fixes"}
+	clickNoun    = clientreport.Noun{One: "клік", Few: "кліки", Many: "кліків", EnglishOne: "click", EnglishMany: "clicks"}
+
+	// Кого Google не покаже: «Google не покаже 2 категорії».
+	lostPage     = clientreport.Noun{One: "сторінку", Few: "сторінки", Many: "сторінок", EnglishOne: "page", EnglishMany: "pages"}
+	lostCategory = clientreport.Noun{One: "категорію", Few: "категорії", Many: "категорій", EnglishOne: "category", EnglishMany: "categories"}
+	lostService  = clientreport.Noun{One: "сторінку послуги", Few: "сторінки послуг", Many: "сторінок послуг", EnglishOne: "service page", EnglishMany: "service pages"}
+)
+
+// say вибирає текст мовою звіту.
+func say(lang clientreport.Language, ukrainian, english string) string {
+	if lang == clientreport.English {
+		return english
+	}
+	return ukrainian
+}
+
 // kindWords: «1 сторінка, категорія» пояснює, чому правка стоїть вище за масові дрібниці.
-func (i *overviewIssue) kindWords() string {
+func (i *overviewIssue) kindWords(lang clientreport.Language) string {
 	one := i.Pages == 1
 	var words []string
-	for _, kind := range []struct{ key, one, few, many string }{{kindHome, "головна", "головні", "головних"}, {kindCategory, "категорія", "категорії", "категорій"}, {kindService, "послуга", "послуги", "послуг"}} {
+	for _, kind := range []struct {
+		key  string
+		noun clientreport.Noun
+	}{{kindHome, homeNoun}, {kindCategory, categoryNoun}, {kindService, serviceNoun}} {
 		switch count := i.Kinds[kind.key]; {
 		case count == 0:
-		case one || count == 1 && kind.key == kindHome:
-			words = append(words, kind.one)
+		case count == 1 && kind.key == kindHome:
+			words = append(words, say(lang, kind.noun.One, kind.noun.EnglishOne))
+		case one:
+			words = append(words, say(lang, kind.noun.One, "a "+kind.noun.EnglishOne))
 		default:
-			words = append(words, clientreport.Count(count, kind.one, kind.few, kind.many))
+			words = append(words, lang.Count(count, kind.noun))
 		}
 	}
 	if len(words) == 0 {
@@ -154,26 +203,26 @@ func (i *overviewIssue) kindWords() string {
 	}
 	text := strings.Join(words, ", ")
 	if last := len(words) - 1; last > 0 {
-		text = strings.Join(words[:last], ", ") + " і " + words[last]
+		text = strings.Join(words[:last], ", ") + say(lang, " і ", " and ") + words[last]
 	}
 	if one {
 		return ", " + text
 	}
-	return ", з них " + text
+	return say(lang, ", з них ", ", including ") + text
 }
 
 // where — де саме правка: одне місце для всього сайту чи сторінки.
-func (i *overviewIssue) where() string {
-	pages := clientreport.Count(i.Pages, "сторінка", "сторінки", "сторінок")
+func (i *overviewIssue) where(lang clientreport.Language) string {
+	pages := lang.Count(i.Pages, clientreport.Page)
 	switch {
 	case i.Once == "template":
-		return pages + ", шаблон"
+		return pages + say(lang, ", шаблон", ", one template")
 	case i.Once == "setting":
-		return "одна правка"
+		return say(lang, "одна правка", "one change")
 	case i.Pages > 0:
-		return pages + i.kindWords()
+		return pages + i.kindWords(lang)
 	}
-	return clientreport.Count(i.Count, "адреса", "адреси", "адрес")
+	return lang.Count(i.Count, addressNoun)
 }
 
 var (
@@ -183,10 +232,11 @@ var (
 )
 
 // proof — доказ одним рядком: що перевірка побачила зараз.
-func (i *overviewIssue) proof() string {
+func (i *overviewIssue) proof(lang clientreport.Language) string {
 	if i.Now != "" {
-		return i.Now
+		return say(lang, i.Now, englishAdvices[i.Key].Now)
 	}
+	silent := say(lang, "не відповідає", "no answer")
 	if i.Key == "security_headers" {
 		var missing []string
 		for _, row := range i.Rows {
@@ -194,7 +244,8 @@ func (i *overviewIssue) proof() string {
 				missing = append(missing, name)
 			}
 		}
-		return "Немає " + strings.Join(missing, ", ")
+		list := strings.Join(missing, ", ")
+		return say(lang, "Немає "+list, "Missing: "+strings.ReplaceAll(list, " або ", " or "))
 	}
 	if len(i.Rows) == 0 {
 		return ""
@@ -205,24 +256,28 @@ func (i *overviewIssue) proof() string {
 			name, _, _ := strings.Cut(row.Found, ":")
 			bots = append(bots, name)
 		}
-		return "Закрито для " + strings.Join(bots, ", ")
+		return say(lang, "Закрито для ", "Closed for ") + strings.Join(bots, ", ")
 	}
 	row := i.Rows[0]
 	first, rest, _ := strings.Cut(row.Found, "\n")
 	line := strings.TrimSpace(first)
+	second, _, _ := strings.Cut(rest, "\n")
+	second = strings.TrimSpace(second)
+	if lang == clientreport.English {
+		line, second = englishEvidence(i.Key, line), englishEvidence(i.Key, second)
+	}
 	switch {
 	case slices.Contains(shownByAddress, i.Key) && row.URL != "":
 		address := row.URL
 		if i.Key != "broken_external" {
 			address = addressPath(row.URL)
 		}
-		return address + " → " + cmp.Or(row.HTTP, "не відповідає")
+		return address + " → " + cmp.Or(row.HTTP, silent)
 	case i.Key == "host_variants" && row.URL != "":
 		if row.HTTP != "" {
 			return row.URL + " → " + row.HTTP
 		}
-		second, _, _ := strings.Cut(rest, "\n")
-		return row.URL + ": " + cmp.Or(strings.TrimSpace(second), "не відповідає")
+		return row.URL + ": " + cmp.Or(second, silent)
 	case slices.Contains(shownWithAddress, i.Key) && row.URL != "" && line != "":
 		return addressPath(row.URL) + ": " + lowerFirst(line)
 	case line != "":
@@ -244,7 +299,7 @@ func lowerFirst(text string) string {
 }
 
 // snippetNote пояснює, що не так із виглядом у Google.
-func (i *overviewIssue) snippetNote() string {
+func (i *overviewIssue) snippetNote(lang clientreport.Language) string {
 	s := i.Snippet
 	title, blank, twins := s.Field == "title", s.Shown == "" && s.Cut == "", 0
 	if strings.HasSuffix(i.Key, "_duplicate") {
@@ -254,25 +309,33 @@ func (i *overviewIssue) snippetNote() string {
 			}
 		}
 	}
-	name := "опис"
+	name := say(lang, "опис", "description")
 	if title {
 		name = "title"
 	}
-	note := "Приблизно " + clientreport.Number(s.Width) + " px із " + strconv.Itoa(s.Limit) + "."
+	note := say(lang, "Приблизно ", "About ") + lang.Number(s.Width) + say(lang, " px із ", " px of ") + strconv.Itoa(s.Limit) + "."
 	switch {
 	case blank && title:
-		note = "Заголовок Google підбере сам."
+		note = say(lang, "Заголовок Google підбере сам.", "Google will make up the heading itself.")
 	case blank:
-		note = "Опис Google збере сам із тексту сторінки."
+		note = say(lang, "Опис Google збере сам із тексту сторінки.", "Google will make up the description from the text of the page.")
 	case twins > 1:
-		note = "Такий самий " + name + " мають " + clientreport.Count(twins, "сторінка", "сторінки", "сторінок") + "."
+		note = say(lang, "Такий самий "+name+" мають ", "The same "+name+": ") + lang.Count(twins, clientreport.Page) + "."
 	case s.Cut != "":
-		note += " Виділене не поміститься."
+		note += say(lang, " Виділене не поміститься.", " The highlighted part will not fit.")
 	}
 	return note
 }
 
-var workerNames = map[string]string{workerDeveloper: "робить розробник", workerContent: "робить контент-менеджер"}
+func workerName(who string, lang clientreport.Language) string {
+	switch who {
+	case workerDeveloper:
+		return say(lang, "робить розробник", "for a developer")
+	case workerContent:
+		return say(lang, "робить контент-менеджер", "for a content manager")
+	}
+	return ""
+}
 
 func (i *overviewIssue) addresses() []string {
 	var list []string
@@ -287,11 +350,18 @@ func (i *overviewIssue) addresses() []string {
 	return list
 }
 
-func (i *overviewIssue) clientFix(worth string) clientreport.Fix {
-	fix := clientreport.Fix{Act: i.Act, Why: i.Why, Fix: i.Fix, Found: i.proof(), Want: i.Want, Where: i.where(), Who: workerNames[i.Who], Worth: worth, Points: i.Points,
+func (i *overviewIssue) clientFix(worth string, lang clientreport.Language) clientreport.Fix {
+	fix := clientreport.Fix{Act: i.Act, Why: i.Why, Fix: i.Fix, Found: i.proof(lang), Want: i.Want, Where: i.where(lang), Who: workerName(i.Who, lang), Worth: worth, Points: i.Points,
 		Addresses: i.addresses(), Count: i.Count, Protocol: i.Key == "host_variants"}
+	if lang == clientreport.English {
+		advice, first := englishAdvices[i.Key], ""
+		if len(i.Rows) > 0 {
+			first = i.Rows[0].URL
+		}
+		fix.Act, fix.Why, fix.Fix, fix.Want = advice.action(i.Count, first, i.Review), advice.Why, advice.Fix, advice.Want
+	}
 	if s := i.Snippet; s != nil {
-		fix.Snippet = &clientreport.Snippet{URL: s.URL, Shown: s.Shown, Cut: s.Cut, Note: i.snippetNote()}
+		fix.Snippet = &clientreport.Snippet{URL: s.URL, Shown: s.Shown, Cut: s.Cut, Note: i.snippetNote(lang)}
 	}
 	return fix
 }
@@ -370,61 +440,66 @@ func (o *siteOverview) forecast(done []boardItem) *float64 {
 }
 
 // conclusion — висновок одним реченням для того, хто програми не бачив.
-func (o *siteOverview) conclusion(fixes []boardItem, starters int, after *float64) string {
+func (o *siteOverview) conclusion(fixes []boardItem, starters int, after *float64, lang clientreport.Language) string {
 	if o.Score == nil {
-		return "Оцінити сайт не вдалося: жодна сторінка не відкрита для Google."
+		return say(lang, "Оцінити сайт не вдалося: жодна сторінка не відкрита для Google.", "The site could not be scored: no page is open for Google.")
 	}
 	if len(fixes) == 0 {
-		return "Серед перевірених сторінок проблем не знайдено."
+		return say(lang, "Серед перевірених сторінок проблем не знайдено.", "No problems were found on the checked pages.")
 	}
-	now, calm := clientreport.Whole(*o.Score), *o.Score >= 90 && o.Partial == ""
+	now, later, calm := clientreport.Whole(*o.Score), clientreport.Whole(*after), *o.Score >= 90 && o.Partial == ""
 	for _, fix := range fixes {
-		calm = calm && fix.Group != boardHot && fix.Points < 3
+		calm = calm && !fix.heavy() && fix.Points < 3
 	}
-	word := func(one, many string) string {
-		if starters%10 == 1 && starters%100 != 11 {
-			return one
+	one := starters%10 == 1 && starters%100 != 11
+	word := func(single, several string) string {
+		if one {
+			return single
 		}
-		return many
+		return several
 	}
-	count := clientreport.Count(starters, "правка", "правки", "правок")
-	switch rise := clientreport.Whole(*after) - now; {
+	count := lang.Count(starters, fixNoun)
+	rise := count + say(lang, " "+word("підніме", "піднімуть")+" оцінку з "+strconv.Itoa(now)+" до ", " will raise the score from "+strconv.Itoa(now)+" to ") + strconv.Itoa(later) + "."
+	switch {
 	case calm || starters == 0:
-		return "Сайт у порядку. Лишилися покращення."
+		return say(lang, "Сайт у порядку. Лишилися покращення.", "The site is in good shape. Only improvements are left.")
 	case fixes[0].urgent():
-		return "Google не покаже " + urgentWords(&fixes[0].overviewIssue) + " у пошуку. Почніть із цього: " + count + " " + word("підніме", "піднімуть") + " оцінку з " + strconv.Itoa(now) + " до " + strconv.Itoa(clientreport.Whole(*after)) + "."
-	case rise > 0:
-		return count + " " + word("підніме", "піднімуть") + " оцінку з " + strconv.Itoa(now) + " до " + strconv.Itoa(clientreport.Whole(*after)) + "."
+		lost := urgentWords(&fixes[0].overviewIssue, lang)
+		text := say(lang, "Google не покаже "+lost+" у пошуку. Почніть із цього", "Google will not show "+lost+" in search. Start with this")
+		if later > now {
+			return text + ": " + rise
+		}
+		return text + "."
+	case later > now:
+		return rise
 	}
-	return count + " " + word("додасть", "додадуть") + " менше бала."
+	return count + say(lang, " "+word("додасть", "додадуть")+" менше бала.", " will add less than a point.")
 }
 
 // urgentWords називає сторінку, яка випала з пошуку, у знахідному відмінку.
-func urgentWords(issue *overviewIssue) string {
+func urgentWords(issue *overviewIssue, lang clientreport.Language) string {
 	if issue.Kinds[kindHome] > 0 {
-		return "головну сторінку"
+		return say(lang, "головну сторінку", "the home page")
 	}
-	if n := issue.Kinds[kindCategory]; n > 0 {
-		if n == 1 && len(issue.Rows) > 0 && issue.Pages == 1 {
-			return "категорію " + addressPath(issue.Rows[0].URL)
-		}
-		return clientreport.Count(n, "категорію", "категорії", "категорій")
+	noun, n := lostCategory, issue.Kinds[kindCategory]
+	if n == 0 {
+		noun, n = lostService, issue.Kinds[kindService]
 	}
-	n := issue.Kinds[kindService]
 	if n == 1 && len(issue.Rows) > 0 && issue.Pages == 1 {
-		return "сторінку послуги " + addressPath(issue.Rows[0].URL)
+		return say(lang, noun.One, "the "+noun.EnglishOne) + " " + addressPath(issue.Rows[0].URL)
 	}
-	return clientreport.Count(n, "сторінку послуги", "сторінки послуг", "сторінок послуг")
+	return lang.Count(n, noun)
 }
 
 // reportNote чесно каже, чого аудит не побачив.
-func (o *siteOverview) reportNote() string {
+func (o *siteOverview) reportNote(lang clientreport.Language) string {
 	var notes []string
 	if o.Partial != "" {
-		notes = append(notes, o.Partial+" Оцінка враховує лише перевірені сторінки.")
+		notes = append(notes, say(lang, o.Partial+" Оцінка враховує лише перевірені сторінки.", englishPartial(o.Partial)+" The score counts only the checked pages."))
 	}
 	if o.NotChecked != nil {
-		notes = append(notes, "Не вдалося перевірити "+clientreport.Count(o.NotChecked.Count, "сторінку", "сторінки", "сторінок")+": на оцінку вони не вплинули.")
+		n := lang.Count(o.NotChecked.Count, lostPage)
+		notes = append(notes, say(lang, "Не вдалося перевірити "+n+": на оцінку вони не вплинули.", "Could not check "+n+": this did not affect the score."))
 	}
 	return strings.Join(notes, " ")
 }

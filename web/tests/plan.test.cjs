@@ -20,28 +20,33 @@ const names = groups => Object.fromEntries(Object.entries(groups).filter(([, ite
 test("the plan starts with what matters and folds the rest", () => {
   const issues = [issue("sitemap", 7, {priority: "critical"}), issue("chain", 0.4, {priority: "high"}), issue("viewport", 5), issue("wide", 1.5, {priority: "low", count: 300, pages: 300}), issue("alt", 0.3), issue("tiny", 0.04), issue("noindex-low", 0, {key: "noindex", priority: "low", review: true})];
   const board = plan.board({issues});
-  assert.deepEqual(names(board.groups), {hot: ["sitemap"], best: ["viewport", "wide"], spot: ["chain"], small: ["alt", "tiny"], review: ["noindex-review"]});
-  assert.deepEqual(plan.starters(board.groups), ["sitemap", "viewport", "wide", "chain"]);
+  assert.deepEqual(names(board.groups), {hot: ["sitemap", "viewport"], spot: ["chain"], best: ["wide"], small: ["alt", "tiny"], review: ["noindex-review"]});
+  assert.deepEqual(plan.starters(board.groups), ["sitemap", "viewport", "chain", "wide"]);
   assert.deepEqual(plan.order(board.groups).length, 6);
   // Багато сторінок або багато балів роблять важливу проблему серйозною, поодинокий випадок лишається точковим.
   assert.deepEqual(names(plan.board({issues: [issue("many", 0.5, {priority: "high", pages: 10}), issue("few", 0.5, {priority: "high", pages: 9})]}).groups), {hot: ["many"], spot: ["few"]});
   const {title, about} = plan.headline({now: 86, after: 99.9, picked: plan.order(board.groups).slice(0, 4), groups: board.groups});
   assert.deepEqual([title, about], ["4 правки піднімуть оцінку з 86 до 99", "Це 98% можливих балів. Решта дрібниці."]);
   assert.equal(plan.headline({now: 86, after: 86, picked: [], groups: board.groups}).title, "Виберіть, що виправите");
-  assert.equal(plan.headline({now: 60, working: 80, after: 90, picked: board.groups.hot, groups: board.groups}).title, "Ще 1 правка підніме оцінку з 80 до 90");
-  assert.equal(plan.headline({now: 98, after: 99.8, partial: true, picked: board.groups.best, groups: {...board.groups, hot: []}}).title, "2 правки піднімуть оцінку з 98 до 99");
+  assert.equal(plan.headline({now: 60, working: 80, after: 90, picked: board.groups.hot.slice(0, 1), groups: board.groups}).title, "Ще 1 правка підніме оцінку з 80 до 90");
+  assert.equal(plan.headline({now: 98, after: 99.8, partial: true, picked: [...board.groups.spot, ...board.groups.best], groups: {...board.groups, hot: []}}).title, "2 правки піднімуть оцінку з 98 до 99");
   const calm = plan.board({issues: [issue("wide", 1.5), issue("alt", 0.3, {priority: "low"})]});
   assert.deepEqual(plan.headline({now: 98, after: 99.8, picked: calm.groups.best, groups: calm.groups}), {title: "Сайт у порядку", about: "2 правки піднімуть оцінку з 98 до 99."});
 });
 
-test("a closed category comes before mass trifles, and a lonely page does not", () => {
+test("a page that Google or a visitor cannot open comes before mass trifles", () => {
   const board = list => names(plan.board({issues: list}).groups);
   const noindex = issue("noindex", 1.3, {priority: "high", hidden: true, kinds: {category: 1}}), headers = issue("security_headers", 1.6, {priority: "low"}), alt = issue("alt", 0.6, {priority: "low", count: 90, pages: 90});
   const titles = issue("title_missing", 3, {priority: "high", count: 40, pages: 40}), products = issue("canonical_wrong", 0.4, {priority: "high", hidden: true, count: 4, pages: 4});
-  assert.deepEqual(board([headers, alt, titles, noindex, products]), {hot: ["noindex", "title_missing", "canonical_wrong"], best: ["security_headers", "alt"]});
-  // Один закритий товар — точкова помилка; категорія без title важлива, але пошук її бачить.
-  assert.deepEqual(board([{...noindex, kinds: undefined, points: 0.1}, titles, {...titles, id: "h1", key: "h1", count: 1, pages: 1, points: 0.2, kinds: {category: 1}}]), {hot: ["title_missing", "h1"], spot: ["noindex"]});
+  assert.deepEqual(board([headers, alt, titles, noindex, products]), {hot: ["noindex", "canonical_wrong", "title_missing"], best: ["alt"], small: ["security_headers"]});
+  // Категорія без title важлива, але пошук її бачить, тому закритий товар стоїть вище.
+  assert.deepEqual(board([{...noindex, kinds: undefined, points: 0.1}, titles, {...titles, id: "h1", key: "h1", count: 1, pages: 1, points: 0.2, kinds: {category: 1}}]), {hot: ["noindex", "title_missing", "h1"]});
   assert.deepEqual([noindex, {...products, kinds: {home: 1, category: 2}}, {...products, kinds: {service: 2}}, products, {...titles, once: "template", kinds: {category: 3}}].map(plan.where), ["1 сторінка, категорія", "4 сторінки, з них головна і 2 категорії", "4 сторінки, з них 2 послуги", "4 сторінки", "40 сторінок, шаблон"]);
+  // Помилка сервера на одній сторінці й биті посилання йдуть перед дорогим покращенням, а сайт без них лишається «в порядку».
+  const error = issue("http_5xx", 0.1, {priority: "critical", hidden: true, count: 1, pages: 1}), links = issue("broken_links", 0.2, {priority: "high", count: 3, pages: 3});
+  assert.deepEqual(board([issue("viewport", 5), alt, links, error]), {hot: ["broken_links", "http_5xx", "viewport"], best: ["alt"]});
+  const fine = plan.board({issues: [links, alt]}).groups;
+  assert.equal(plan.headline({now: 99, after: 100, picked: fine.hot, groups: fine}).title, "Сайт у порядку");
   const merged = plan.merge([noindex, {...noindex, id: "noindex-medium", priority: "medium", hidden: false, kinds: {category: 2, home: 1}}])[0];
   assert.deepEqual([merged.kinds, merged.hidden], [{category: 3, home: 1}, true]);
 });
@@ -71,7 +76,7 @@ const gone = {count: 14, issues: ["broken_links", "sitemap_errors"], sitemap: tr
 test("what is new since the previous audit comes first as one fix", () => {
   const issues = [issue("broken_links", 0.2, {priority: "high", count: 14}), issue("sitemap_errors", 0.1, {priority: "critical", count: 15}), issue("title_missing", 1, {priority: "high", count: 5, title: "Немає title"}), issue("viewport", 5)];
   const since = {fresh: {broken_links: 14, sitemap_errors: 14, title_missing: 2}, gone, closed: 68}, board = plan.board({issues, since, started: "2026-12-01T10:00:00Z"});
-  assert.deepEqual(names(board.groups), {fresh: ["gone", "title_missing"], best: ["viewport"]});
+  assert.deepEqual(names(board.groups), {fresh: ["gone", "title_missing"], hot: ["viewport"]});
   assert.deepEqual(plan.starters(board.groups), ["gone", "title_missing"]);
   const [lost, title] = board.groups.fresh;
   assert.deepEqual([lost.ids, lost.act, plan.where(lost), plan.where(title)], [["broken_links", "sitemap_errors"], "Повернути 14 сторінок або поставити 301", "14 сторінок", "нових 2 із 5"]);

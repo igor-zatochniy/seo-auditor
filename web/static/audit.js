@@ -201,7 +201,7 @@
       return {key: who, title, items, open: true, action: ["Копіювати завдання", () => copyFor(items, `Завдання скопійовано: ${M.fixes(items.length)}`)]};
     }).filter(group => group.items.length);
     const g = board.groups, sum = items => M.gain(M.total(items));
-    return [["fresh", "Нове з минулого аудиту", ""], ["hot", "Серйозне", sum(g.hot)], ["best", state.byValue ? "Найцінніше" : "Покращення", state.byValue ? "" : sum(g.best)], ["spot", "Точкові помилки", sum(g.spot)], ["small", `${state.byValue ? "Решта" : "Дрібниці"}, ${g.small.length}`, state.byValue ? "" : sum(g.small)], ["review", `Перевірте намір, ${g.review.length}`, ""], ["off", `Не критично, ${g.off.length}`, ""]]
+    return [["fresh", "Нове з минулого аудиту", ""], ["hot", "Серйозне", sum(g.hot)], ["spot", "Точкові помилки", sum(g.spot)], ["best", state.byValue ? "Найцінніше" : "Покращення", state.byValue ? "" : sum(g.best)], ["small", `${state.byValue ? "Решта" : "Дрібниці"}, ${g.small.length}`, state.byValue ? "" : sum(g.small)], ["review", `Перевірте намір, ${g.review.length}`, ""], ["off", `Не критично, ${g.off.length}`, ""]]
       .map(([key, title, value]) => ({key, title, value, items: g[key], fold: FOLDED.includes(key), open: !FOLDED.includes(key) || state.open.has(key),
         about: key === "review" ? "Це може бути правильним налаштуванням, тому на оцінку не впливає." : key === "off" ? "Ви вирішили цього не виправляти. В оцінці ці знахідки враховано." : ""})).filter(group => group.items.length);
   }
@@ -495,16 +495,22 @@
   }
   // Звіт для клієнта підписує той, хто робив аудит. Підпис запам'ятовує програма, тому питаємо раз.
   const exportAddress = format => `/api/audits/${id}/export/${format}`;
+  const REPORT_LANGUAGE = "seo-report-language";
   async function clientReport() {
     const saved = await api("/api/report-author");
+    let spoken = "uk";
+    try { spoken = localStorage.getItem(REPORT_LANGUAGE) === "en" ? "en" : "uk"; } catch {}
+    const language = h("select", {name: "language"}, [["uk", "Українська"], ["en", "English"]].map(([value, text]) => h("option", {value, selected: value === spoken}, text)));
     const field = (label, name, limit, hint) => { const input = h("input", {name, value: saved[name], maxlength: limit, placeholder: hint, autocomplete: "off"}); return {input, node: h("label", {class: "note-field"}, label, input)}; };
     const name = field("Ім'я або компанія", "name", 80, "Олена Коваль, SEO"), contact = field("Контакт", "contact", 120, "t.me/…, пошта або телефон");
     const send = h("button", {type: "submit", class: "primary"}, "Завантажити PDF"), dialog = h("dialog", {class: "ask", "aria-label": "Звіт для клієнта"}, h("h2", null, "Звіт для клієнта"),
-      h("p", null, "Оцінка, карта сайту й план правок. Ваш підпис стоятиме на кожній сторінці."),
-      h("form", {onsubmit: event => { event.preventDefault(); save(); }}, name.node, contact.node, h("div", {class: "actions"}, button("Скасувати", () => dialog.close()), send)));
+      h("p", null, "Оцінка, карта сайту, план правок і доступ для AI-пошуку. Ваш підпис стоятиме на кожній сторінці."),
+      h("form", {onsubmit: event => { event.preventDefault(); save(); }}, h("label", {class: "note-field"}, "Мова звіту", language), name.node, contact.node,
+        h("p", {class: "muted"}, "Запити, на які на сайті немає сторінки, звіт візьме з розділу ", h("a", {href: "/geo"}, "AI-видимість"), ", якщо ви перевірили їх за цим аудитом."), h("div", {class: "actions"}, button("Скасувати", () => dialog.close()), send)));
     const save = guard(async () => {
       await api("/api/report-author", {name: name.input.value, contact: contact.input.value});
-      const link = h("a", {href: exportAddress("pdf"), download: ""});
+      try { localStorage.setItem(REPORT_LANGUAGE, language.value); } catch {}
+      const link = h("a", {href: `${exportAddress("pdf")}?lang=${language.value}`, download: ""});
       document.body.append(link); link.click(); link.remove(); dialog.close();
     });
     dialog.addEventListener("close", () => dialog.remove());

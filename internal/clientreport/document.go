@@ -77,8 +77,9 @@ type Fix struct {
 
 // Report — дані звіту. Оцінка й карта сайту на першій сторінці, далі план правок.
 type Report struct {
-	Site string
-	Date string
+	Language Language
+	Site     string
+	Date     string
 	// Author — хто робив аудит, Contact — як із ним зв'язатися; порожні не показуємо.
 	Author  string
 	Contact string
@@ -94,6 +95,8 @@ type Report struct {
 	Reviews  []Fix
 	Tiles    []Tile
 	Legend   Legend
+	// AI — сторінка про AI-пошук; nil, якщо аудит цього не перевіряв.
+	AI *AISearch
 }
 
 // paper — документ, на якому пишуть згори вниз. Без аркуша page він лише рахує висоту.
@@ -114,6 +117,7 @@ func (data Report) PDF() ([]byte, error) {
 	p := &paper{data: &data, fonts: fonts, file: newPDF(fonts)}
 	p.cover()
 	p.plan()
+	p.aiSearch()
 	p.ending()
 	for i, page := range p.file.pages {
 		p.page = page
@@ -122,7 +126,7 @@ func (data Report) PDF() ([]byte, error) {
 	if p.err != nil {
 		return nil, p.err
 	}
-	return p.file.bytes("SEO-аудит: " + data.Site + ", " + data.Date)
+	return p.file.bytes(p.say("SEO-аудит", "SEO audit")+": "+data.Site+", "+data.Date, data.Language)
 }
 
 func (p *paper) light(size float64) textStyle    { return textStyle{p.fonts.light, size} }
@@ -130,6 +134,11 @@ func (p *paper) regular(size float64) textStyle  { return textStyle{p.fonts.regu
 func (p *paper) medium(size float64) textStyle   { return textStyle{p.fonts.medium, size} }
 func (p *paper) semiBold(size float64) textStyle { return textStyle{p.fonts.semiBold, size} }
 func (p *paper) mono(size float64) textStyle     { return textStyle{p.fonts.mono, size} }
+
+// say вибирає мову підписів самого звіту.
+func (p *paper) say(ukrainian, english string) string {
+	return p.data.Language.pick(ukrainian, english)
+}
 
 func (p *paper) clean(text string) string {
 	cleaned, _ := clean(p.fonts.regular, text)
@@ -226,7 +235,7 @@ func (p *paper) footer(number, total int) {
 		}
 		p.link(x, y-13, x+p.text(style, x, y, text, ink), y+6, address)
 	}
-	p.right(p.regular(11), paperWidth-paperMargin, y, strconv.Itoa(number)+" з "+strconv.Itoa(total), paperMuted)
+	p.right(p.regular(11), paperWidth-paperMargin, y, strconv.Itoa(number)+p.say(" з ", " of ")+strconv.Itoa(total), paperMuted)
 }
 
 func paperScore(score int) color.NRGBA {
@@ -254,14 +263,14 @@ func paperTone(tone Tone) color.NRGBA {
 func (p *paper) cover() {
 	p.page = p.file.addPage()
 	p.logo(paperMargin, 48, 17)
-	p.text(p.medium(13), paperMargin+26, 61.5, "SEO-аудит", paperInk)
+	p.text(p.medium(13), paperMargin+26, 61.5, p.say("SEO-аудит", "SEO audit"), paperInk)
 	p.right(p.regular(12), paperWidth-paperMargin, 61.5, p.data.Date, paperMuted)
 	p.y = 88
 	name := p.semiBold(30)
 	p.y += 34
 	p.text(name, paperMargin, p.y, name.middle(p.clean(p.data.Site), paperInner), paperInk)
 	p.y += 22
-	p.text(p.regular(13), paperMargin, p.y, "Перевірено "+Count(p.data.Pages, "сторінку", "сторінки", "сторінок"), paperMuted)
+	p.text(p.regular(13), paperMargin, p.y, p.say("Перевірено ", "Checked ")+p.data.Language.Count(p.data.Pages, checked), paperMuted)
 	p.score()
 	p.y += 14
 	p.paragraph(p.medium(16), paperMargin, paperInner, 23, 3, plain(p.data.Summary, paperInk))
@@ -277,8 +286,9 @@ func (p *paper) cover() {
 // method пояснює, звідки взялася оцінка. На першій сторінці завжди є для цього місце.
 func (p *paper) method() {
 	p.y += 18
-	p.paragraph(p.regular(11), paperMargin, paperInner, 16, 4, []span{{"Як рахується оцінка. ", paperSoft},
-		{"Кожна проблема забирає бали: що вона важливіша й що більше сторінок зачіпає, то більше. Без проблем було б 100. Це оцінка програми SEO Auditor, а не Google.", paperMuted}})
+	p.paragraph(p.regular(11), paperMargin, paperInner, 16, 4, []span{{p.say("Як рахується оцінка. ", "How the score works. "), paperSoft},
+		{p.say("Кожна проблема забирає бали: що вона важливіша й що більше сторінок зачіпає, то більше. Без проблем було б 100. Це оцінка програми SEO Auditor, а не Google.",
+			"Every problem takes points away: the more serious it is and the more pages it affects, the more it takes. A site with no problems gets 100. This is a score of the SEO Auditor program, not of Google."), paperMuted}})
 }
 
 func (p *paper) score() {
@@ -295,18 +305,18 @@ func (p *paper) score() {
 		p.y = base + 4
 		return
 	}
-	now, after := Whole(*result.Score), Whole(*result.After)
-	if result.Starters > 0 && after > now {
+	now, later := Whole(*result.Score), Whole(*result.After)
+	if result.Starters > 0 && later > now {
 		if p.page != nil {
 			top := base - 29
 			p.page.line(2, paperMuted, point{x + 18, top}, point{x + 46, top})
 			p.page.line(2, paperMuted, point{x + 36, top - 9}, point{x + 46, top}, point{x + 36, top + 9})
 		}
-		width := p.text(p.light(64), x+60, base-5, strconv.Itoa(after), paperInk)
-		p.text(p.regular(13), x+72+width, base-24, "після", paperMuted)
-		p.text(p.regular(13), x+72+width, base-7, Count(result.Starters, "правки", "правок", "правок"), paperMuted)
+		width := p.text(p.light(64), x+60, base-5, strconv.Itoa(later), paperInk)
+		p.text(p.regular(13), x+72+width, base-24, p.say("після", "after"), paperMuted)
+		p.text(p.regular(13), x+72+width, base-7, p.data.Language.Count(result.Starters, after), paperMuted)
 	} else {
-		p.text(p.regular(15), x+18, base-24, "зі 100", paperMuted)
+		p.text(p.regular(15), x+18, base-24, p.say("зі 100", "out of 100"), paperMuted)
 	}
 	p.y = base + 4
 }
@@ -330,7 +340,7 @@ func (p *paper) siteMap() {
 		return
 	}
 	p.y += 8
-	p.heading("Карта сайту")
+	p.heading(p.say("Карта сайту", "Map of the site"))
 	p.y += 14
 	cols, cell, gap := 0, 0.0, 0.0
 	for size := 22.0; size >= 6; size -= 0.5 {
@@ -356,17 +366,17 @@ func (p *paper) siteMap() {
 		tone  Tone
 		count int
 		label string
-	}{{ToneHigh, result.Legend.High, "серйозне"}, {ToneMedium, result.Legend.Medium, "покращити"}, {ToneLow, result.Legend.Low, "дрібне"}, {ToneGood, result.Legend.Good, "добре"}} {
+	}{{ToneHigh, result.Legend.High, p.say("серйозне", "serious")}, {ToneMedium, result.Legend.Medium, p.say("покращити", "to improve")}, {ToneLow, result.Legend.Low, p.say("дрібне", "minor")}, {ToneGood, result.Legend.Good, p.say("добре", "good")}} {
 		if item.count == 0 {
 			continue
 		}
 		p.box(x, p.y-8.5, x+9, p.y+0.5, 2.5, paperTone(item.tone))
 		x += 14
-		x += p.text(style, x, p.y, Number(item.count)+" "+item.label, paperSoft) + 16
+		x += p.text(style, x, p.y, result.Language.Number(item.count)+" "+item.label, paperSoft) + 16
 	}
-	square := "Один квадрат — одна сторінка, колір показує її найгіршу проблему."
+	square := p.say("Один квадрат — одна сторінка, колір показує її найгіршу проблему.", "One square is one page. Its color shows the worst problem of the page.")
 	if result.Pages > len(result.Tiles) {
-		square = "Один квадрат — кілька сусідніх сторінок, колір показує найгіршу проблему на них."
+		square = p.say("Один квадрат — кілька сусідніх сторінок, колір показує найгіршу проблему на них.", "One square is several neighboring pages. Its color shows the worst problem on them.")
 	}
 	p.y += 4
 	p.paragraph(p.regular(11), paperMargin, paperInner, 16, 2, plain(square, paperMuted))
@@ -385,13 +395,13 @@ func (p *paper) first() {
 	if room < 2 {
 		return
 	}
-	p.heading("З чого почати")
+	p.heading(p.say("З чого почати", "Where to start"))
 	p.y += 6
 	shown := starters[:min(len(starters), room, 6)]
 	for i, fix := range shown {
 		p.y += row
 		style := p.regular(13)
-		gain := p.right(p.medium(13), paperWidth-paperMargin, p.y-7, Gain(fix.Points), paperBlue)
+		gain := p.right(p.medium(13), paperWidth-paperMargin, p.y-7, p.data.Language.Gain(fix.Points), paperBlue)
 		p.text(style, paperMargin, p.y-7, strconv.Itoa(i+1)+".", paperMuted)
 		p.text(style, paperMargin+22, p.y-7, style.ending(p.clean(fix.Act), paperInner-22-gain-16), paperInk)
 		p.box(paperMargin, p.y, paperWidth-paperMargin, p.y+0.6, 0, paperLine)
@@ -413,9 +423,10 @@ func (p *paper) plan() {
 	}
 	p.nextPage()
 	if result.Starters > 0 {
-		p.heading("План правок")
+		p.heading(p.say("План правок", "Fix plan"))
 		p.y += 5
-		p.paragraph(p.regular(12), paperMargin, paperInner, 17.5, 2, plain("Спершу те, що найбільше заважає сайту в Google. Число праворуч показує, скільки балів додасть правка.", paperMuted))
+		p.paragraph(p.regular(12), paperMargin, paperInner, 17.5, 2, plain(p.say("Спершу те, через що сторінки не бачить Google або відвідувач. Число праворуч показує, скільки балів додасть правка.",
+			"First come the problems that hide pages from Google or from visitors. The number on the right shows how many points the fix adds."), paperMuted))
 		for i := range result.Fixes[:result.Starters] {
 			// Якщо правка трохи не вміщується, показуємо менше прикладів адрес, а не пів порожньої сторінки.
 			examples := addressesInPDF
@@ -429,17 +440,17 @@ func (p *paper) plan() {
 		}
 	}
 	if small := result.Fixes[result.Starters:]; len(small) > 0 {
-		p.list("Дрібниці", "На оцінку майже не впливають. Їх зручно робити заразом.", small)
+		p.list(p.say("Дрібниці", "Small things"), p.say("На оцінку майже не впливають. Їх зручно робити заразом.", "They hardly change the score. It is convenient to do them along the way."), small)
 	}
 	if len(result.Reviews) > 0 {
-		p.list("Перевірте, чи так задумано", "Це може бути свідоме рішення, тому оцінка його не враховує.", result.Reviews)
+		p.list(p.say("Перевірте, чи так задумано", "Check that this is intended"), p.say("Це може бути свідоме рішення, тому оцінка його не враховує.", "It may be a deliberate decision, so the score does not count it."), result.Reviews)
 	}
 }
 
 func (p *paper) fix(number int, fix *Fix, examples int) {
 	p.gap(24)
 	top := p.y
-	gain := p.right(p.medium(16), paperWidth-paperMargin, top+15, Gain(fix.Points), paperBlue)
+	gain := p.right(p.medium(16), paperWidth-paperMargin, top+15, p.data.Language.Gain(fix.Points), paperBlue)
 	const indent = 30.0
 	x, width := paperMargin+indent, paperInner-indent
 	p.text(p.semiBold(16), paperMargin, top+15, strconv.Itoa(number), paperMuted)
@@ -457,7 +468,7 @@ func (p *paper) fix(number int, fix *Fix, examples int) {
 	body := p.regular(12.5)
 	p.paragraph(body, x, width, 18.5, 8, plain(p.clean(fix.Why), paperSoft))
 	p.y += 6
-	p.paragraph(body, x, width, 18.5, 14, []span{{"Що зробити: ", paperInk}, {p.clean(fix.Fix), paperSoft}})
+	p.paragraph(body, x, width, 18.5, 14, []span{{p.say("Що зробити: ", "What to do: "), paperInk}, {p.clean(fix.Fix), paperSoft}})
 	p.y += 10
 	p.panel(x, width, func(x, width float64) { p.proof(fix, x, width, examples) })
 }
@@ -487,11 +498,11 @@ func (p *paper) proof(fix *Fix, x, width float64, examples int) {
 		p.paragraph(small, x, width, 16.5, 2, plain(snippet.Note, paperMuted))
 		p.y += 6
 	} else if found := fix.Found; found != "" {
-		p.text(small, x, p.y+13.5, "Зараз", paperMuted)
+		p.text(small, x, p.y+13.5, p.say("Зараз", "Now"), paperMuted)
 		p.paragraph(code, x+label, width-label, 17.5, 4, plain(p.clean(found), paperRed))
 		p.y += 3
 	}
-	p.text(small, x, p.y+13.5, "Має бути", paperMuted)
+	p.text(small, x, p.y+13.5, p.say("Має бути", "Should be"), paperMuted)
 	p.paragraph(code, x+label, width-label, 17.5, 4, plain(p.clean(fix.Want), paperInk))
 	addresses := fix.Addresses
 	if len(addresses) == 0 {
@@ -511,7 +522,7 @@ func (p *paper) proof(fix *Fix, x, width float64, examples int) {
 	}
 	if rest := fix.Count - min(len(addresses), examples); rest > 0 {
 		p.y += 17
-		p.text(small, x, p.y-3.5, "і ще "+Number(rest), paperMuted)
+		p.text(small, x, p.y-3.5, p.say("і ще ", "and ")+p.data.Language.Number(rest)+p.say("", " more"), paperMuted)
 	}
 }
 
@@ -537,7 +548,7 @@ func readable(address string) string {
 func (p *paper) list(title, note string, fixes []Fix) {
 	row := func(fix *Fix) {
 		p.gap(9)
-		gain := p.right(p.regular(12.5), paperWidth-paperMargin, p.y+13.5, Gain(fix.Points), paperMuted)
+		gain := p.right(p.regular(12.5), paperWidth-paperMargin, p.y+13.5, p.data.Language.Gain(fix.Points), paperMuted)
 		p.paragraph(p.regular(12.5), paperMargin, paperInner-gain-16, 18.5, 3, []span{{p.clean(fix.Act), paperInk}, {", " + fix.Where, paperMuted}})
 		p.y += 7
 		p.box(paperMargin, p.y, paperWidth-paperMargin, p.y+0.6, 0, paperLine)
@@ -563,7 +574,7 @@ func (p *paper) ending() {
 		return
 	}
 	inside := func() {
-		p.paragraph(p.semiBold(16), paperMargin+pad, paperInner-2*pad, 22, 1, plain("Обговорити правки", paperInk))
+		p.paragraph(p.semiBold(16), paperMargin+pad, paperInner-2*pad, 22, 1, plain(p.say("Обговорити правки", "Discuss the fixes"), paperInk))
 		p.y += 23
 		x := paperMargin + pad
 		if p.data.Author != "" {

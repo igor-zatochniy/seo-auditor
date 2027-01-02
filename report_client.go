@@ -9,7 +9,6 @@ import (
 	"math"
 	"mime"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -77,17 +76,12 @@ func (s *webServer) saveAuthor(w http.ResponseWriter, r *http.Request) {
 	writeWebJSON(w, 200, author)
 }
 
-var ukrainianMonths = [...]string{"січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня", "листопада", "грудня"}
-
-func ukrainianDate(at time.Time) string {
-	return strconv.Itoa(at.Day()) + " " + ukrainianMonths[at.Month()-1] + " " + strconv.Itoa(at.Year())
-}
-
 // reportPlan — усе, що показують звіти: підсумок, план без відкладеного й підпис.
 type reportPlan struct {
 	Overview *siteOverview
 	Author   reportAuthor
 	Site     string
+	Started  time.Time
 	Date     string
 	Fixes    []boardItem
 	Reviews  []boardItem
@@ -95,6 +89,8 @@ type reportPlan struct {
 	After    *float64
 	Summary  string
 	Values   *siteValues
+	// AI — лише для PDF.
+	AI *aiAccess
 }
 
 func (s *webServer) loadReportPlan(ctx context.Context, id string) (*reportPlan, error) {
@@ -103,11 +99,10 @@ func (s *webServer) loadReportPlan(ctx context.Context, id string) (*reportPlan,
 		return nil, err
 	}
 	result := &reportPlan{Overview: overview, Site: displayHost(overview.Label)}
-	var started time.Time
-	if err = s.pool.QueryRow(ctx, `SELECT started_at FROM audit_runs WHERE id=$1`, id).Scan(&started); err != nil {
+	if err = s.pool.QueryRow(ctx, `SELECT started_at FROM audit_runs WHERE id=$1`, id).Scan(&result.Started); err != nil {
 		return nil, err
 	}
-	result.Date = ukrainianDate(started.Local())
+	result.Date = clientreport.Ukrainian.Date(result.Started.Local())
 	if result.Author, err = loadAuthor(ctx, s.pool); err != nil {
 		return nil, err
 	}
@@ -126,12 +121,12 @@ func (s *webServer) loadReportPlan(ctx context.Context, id string) (*reportPlan,
 	}
 	result.Fixes, result.Reviews, result.Starters = buildBoard(overview.Issues, ignored)
 	result.After = overview.forecast(result.Fixes[:result.Starters])
-	result.Summary = overview.conclusion(result.Fixes, result.Starters, result.After)
+	result.Summary = overview.conclusion(result.Fixes, result.Starters, result.After, clientreport.Ukrainian)
 	return result, nil
 }
 
 // worth — скільки приносять сторінки цієї правки, якщо людина імпортувала цінність.
-func (p *reportPlan) worth(item *boardItem) string {
+func (p *reportPlan) worth(item *boardItem, lang clientreport.Language) string {
 	if p.Values == nil {
 		return ""
 	}
@@ -144,20 +139,21 @@ func (p *reportPlan) worth(item *boardItem) string {
 	}
 	whole := int(math.Round(value))
 	if p.Values.Basis == valueClicks {
-		return clientreport.Count(whole, "клік", "кліки", "кліків") + " на місяць"
+		return lang.Count(whole, clickNoun) + say(lang, " на місяць", " a month")
 	}
-	return clientreport.Number(whole) + " " + p.Values.Currency + " на місяць"
+	return lang.Number(whole) + " " + p.Values.Currency + say(lang, " на місяць", " a month")
 }
 
-func (p *reportPlan) pdf() ([]byte, error) {
-	report := clientreport.Report{Site: p.Site, Date: p.Date, Author: p.Author.Name, Contact: p.Author.Contact, Summary: p.Summary, Note: p.Overview.reportNote(),
-		Score: p.Overview.Score, After: p.After, Pages: p.Overview.Checked, Starters: p.Starters}
+func (p *reportPlan) pdf(lang clientreport.Language) ([]byte, error) {
+	report := clientreport.Report{Language: lang, Site: say(lang, p.Site, englishSite(p.Site)), Date: lang.Date(p.Started.Local()), Author: p.Author.Name, Contact: p.Author.Contact,
+		Summary: p.Overview.conclusion(p.Fixes, p.Starters, p.After, lang), Note: p.Overview.reportNote(lang),
+		Score: p.Overview.Score, After: p.After, Pages: p.Overview.Checked, Starters: p.Starters, AI: p.aiSearch(lang)}
 	for _, list := range []struct {
 		from []boardItem
 		to   *[]clientreport.Fix
 	}{{p.Fixes, &report.Fixes}, {p.Reviews, &report.Reviews}} {
 		for i := range list.from {
-			*list.to = append(*list.to, list.from[i].clientFix(p.worth(&list.from[i])))
+			*list.to = append(*list.to, list.from[i].clientFix(p.worth(&list.from[i], lang), lang))
 		}
 	}
 	report.Tiles, report.Legend = p.Overview.reportTiles(p.Fixes)
@@ -165,12 +161,24 @@ func (p *reportPlan) pdf() ([]byte, error) {
 }
 
 func (s *webServer) exportPDF(w http.ResponseWriter, r *http.Request, run webRun) {
+	lang, known := reportLanguage(r.URL.Query().Get("lang"))
+	if !known {
+		writeWebError(w, 400, "invalid_language", "Мова звіту: uk або en")
+		return
+	}
 	plan, err := s.loadReportPlan(r.Context(), run.ID)
 	if err != nil {
 		webOverviewError(w, err)
 		return
 	}
-	content, err := plan.pdf()
+	if err = pgx.BeginTxFunc(r.Context(), s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		plan.AI, err = loadAIAccess(r.Context(), tx, run.ID)
+		return err
+	}); err != nil {
+		webDBError(w, err)
+		return
+	}
+	content, err := plan.pdf(lang)
 	if err != nil {
 		slog.Error("Не вдалося скласти звіт для клієнта", "run_id", run.ID, "error", sanitizeError(err))
 		writeWebError(w, 500, "report_failed", "Не вдалося скласти звіт")
@@ -178,7 +186,7 @@ func (s *webServer) exportPDF(w http.ResponseWriter, r *http.Request, run webRun
 	}
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Length", fmt.Sprint(len(content)))
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": exportName("seo-audit", plan.Overview.Origin, run.StartedAt.Local(), "pdf")}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": exportName(say(lang, "seo-audit", "seo-audit-en"), plan.Overview.Origin, run.StartedAt.Local(), "pdf")}))
 	_, _ = w.Write(content)
 }
 

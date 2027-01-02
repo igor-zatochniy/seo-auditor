@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/igor-zatochniy/seo-auditor/internal/geo"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestClientReportIsSignedAndStartsWithTheClosedCategory(t *testing.T) {
@@ -15,6 +18,8 @@ func TestClientReportIsSignedAndStartsWithTheClosedCategory(t *testing.T) {
 			words := "<p>" + strings.Repeat("світло метал "+r.URL.Path+" скло кабель ", 30) + "</p>"
 			head := "<title>Сторінка " + r.URL.Path + "</title>"
 			switch path := r.URL.Path; {
+			case path == "/robots.txt":
+				_, _ = w.Write([]byte("User-agent: PerplexityBot\nDisallow: /lampy/\n\nUser-agent: GPTBot\nDisallow: /\n"))
 			case path == "/":
 				htmlPage(w, head, `<h1>Магазин</h1><a href="/lampy/">Лампи</a><a href="/torshery/">Торшери</a>`+words)
 			case path == "/lampy/", path == "/torshery/":
@@ -63,6 +68,13 @@ func TestClientReportIsSignedAndStartsWithTheClosedCategory(t *testing.T) {
 	if !bytes.HasPrefix([]byte(body), []byte("%PDF-")) || header.Get("Content-Type") != "application/pdf" || !strings.Contains(header.Get("Content-Disposition"), "seo-audit-site.test-") || !strings.Contains(body, "/URI (https://t.me/olena)") {
 		t.Fatalf("PDF: %v", header)
 	}
+	body, header = export("pdf?lang=en")
+	if !strings.Contains(body, "/Lang (en)") || !strings.Contains(header.Get("Content-Disposition"), "seo-audit-en-site.test-") {
+		t.Fatalf("англійський PDF: %v", header)
+	}
+	if response := extensionAPI(t, site.app, http.MethodGet, "/api/audits/"+site.id+"/export/pdf?lang=de", nil); response.Code != http.StatusBadRequest {
+		t.Fatalf("невідома мова: HTTP %d", response.Code)
+	}
 	for _, format := range []string{"issues-html", "html"} {
 		page, _ := export(format)
 		start := page[strings.Index(page, "<body>"):]
@@ -75,6 +87,29 @@ func TestClientReportIsSignedAndStartsWithTheClosedCategory(t *testing.T) {
 		if strings.Contains(start, site.id) || !strings.Contains(page, site.id) || strings.Contains(page, "truncat") {
 			t.Errorf("%s: номер аудиту має стояти в кінці, а значення — українською", format)
 		}
+	}
+	// Сторінка про AI-пошук: кого пускає robots.txt і на які запити немає сторінки.
+	access := func() *aiAccess {
+		t.Helper()
+		var result *aiAccess
+		if err := pgx.BeginFunc(t.Context(), site.app.pool, func(tx pgx.Tx) (err error) { result, err = loadAIAccess(t.Context(), tx, site.id); return err }); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	// Закрита від Google /torshery/ не рахується, тому сторінок 10: головна, /lampy/ і вісім товарів.
+	before := access()
+	if before == nil || before.Pages != 10 || len(before.Bots) != 4 || before.Bots[0].Open != 10 || before.Bots[1].Closed != 5 || before.Bots[1].Open != 5 || before.Bots[1].Sections[0].Text != "/lampy" || strings.Join(before.Training, ",") != "GPTBot" || before.Queries != nil {
+		t.Fatalf("доступ ботів: %+v", before)
+	}
+	if _, err := site.app.createGEO(t.Context(), geo.Input{ID: newWebRunID(), SourceRunID: site.id, Domain: "site.test"}, []string{"розділ lampy", "доставка піци"}); err != nil {
+		t.Fatal(err)
+	}
+	if queries := access().Queries; len(queries) != 2 || !strings.Contains(queries[0].Page, "/lampy/") || queries[1].Page != "" {
+		t.Fatalf("запити: %+v", queries)
+	}
+	if body, _ = export("pdf"); !strings.HasPrefix(body, "%PDF-") {
+		t.Fatal("звіт із запитами не склався")
 	}
 	// Першою в списку проблем стоїть та сама правка, що й у плані.
 	page, _ := export("issues-html")
