@@ -70,8 +70,8 @@ func TestSERPWidthUsesProportionalFont(t *testing.T) {
 	}
 	// Невидимі знаки ширини не додають: емодзі з селектором варіанта — один знак.
 	plain, emoji := serpWidthCounter{pixels: 20}, serpWidthCounter{pixels: 20}
-	plain.Write([]byte("KTS ▶ Engineering"))
-	emoji.Write([]byte("KTS ▶\ufe0f Engi\u200bneer\u00ading"))
+	plain.Write([]byte("ABC ▶ Engineering"))
+	emoji.Write([]byte("ABC ▶\ufe0f Engi\u200bneer\u00ading"))
 	if *plain.Width() != *emoji.Width() {
 		t.Fatalf("невидимі знаки змінили ширину: %d і %d", *plain.Width(), *emoji.Width())
 	}

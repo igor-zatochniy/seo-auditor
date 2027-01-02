@@ -124,11 +124,11 @@ func TestSiteCrawlFollowsSameSiteRedirect(t *testing.T) {
 	var port string
 	var rootHits atomic.Int32
 	redirect := func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://www.kts.test:"+port+r.URL.Path, http.StatusMovedPermanently)
+		http.Redirect(w, r, "http://www.shop.test:"+port+r.URL.Path, http.StatusMovedPermanently)
 	}
 	port = hostFixture(t, map[string]http.HandlerFunc{
-		"kts.test": redirect,
-		"www.kts.test": func(w http.ResponseWriter, r *http.Request) {
+		"shop.test": redirect,
+		"www.shop.test": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/" && !comparesVersions(r) {
 				rootHits.Add(1)
 			}
@@ -138,15 +138,15 @@ func TestSiteCrawlFollowsSameSiteRedirect(t *testing.T) {
 			}
 			switch r.URL.Path {
 			case "/robots.txt":
-				_, _ = fmt.Fprintf(w, "User-agent: *\nAllow: /\nSitemap: http://www.kts.test:%s/sitemap.xml\n", port)
+				_, _ = fmt.Fprintf(w, "User-agent: *\nAllow: /\nSitemap: http://www.shop.test:%s/sitemap.xml\n", port)
 			case "/sitemap.xml":
-				_, _ = fmt.Fprintf(w, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://www.kts.test:%s/from-sitemap</loc></url></urlset>`, port)
+				_, _ = fmt.Fprintf(w, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://www.shop.test:%s/from-sitemap</loc></url></urlset>`, port)
 			default:
 				htmlPage(w, "<title>Page "+r.URL.Path+"</title>", `<h1>Page</h1><a href="/first">1</a><a href="/second">2</a>`)
 			}
 		},
 	})
-	if code := runSiteFixture(t, ctx, pool, &cfg, "http://kts.test:"+port+"/"); code != exitSuccess {
+	if code := runSiteFixture(t, ctx, pool, &cfg, "http://shop.test:"+port+"/"); code != exitSuccess {
 		t.Fatalf("exit code %d", code)
 	}
 	if rootHits.Load() != 1 {
@@ -163,7 +163,7 @@ func TestSiteCrawlFollowsSameSiteRedirect(t *testing.T) {
 	if progress.Run.Status != auditRunStatusCompleted || progress.Run.Total != 4 || progress.Run.Successful != 4 {
 		t.Fatalf("crawl stopped at the redirect: %+v", progress.Run)
 	}
-	if progress.Notice == nil || progress.Notice.Kind != siteNoticeFollowed || !strings.Contains(progress.Notice.From, "//kts.test") || !strings.Contains(progress.Notice.To, "//www.kts.test") {
+	if progress.Notice == nil || progress.Notice.Kind != siteNoticeFollowed || !strings.Contains(progress.Notice.From, "//shop.test") || !strings.Contains(progress.Notice.To, "//www.shop.test") {
 		t.Fatalf("notice = %+v", progress.Notice)
 	}
 	coverage, err := loadReportCoverage(ctx, pool, cfg.RunID)

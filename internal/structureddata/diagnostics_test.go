@@ -63,7 +63,7 @@ func TestNodesWithOneIDAreOneEntity(t *testing.T) {
 			`{"@type":"WebSite","@id":"#main","name":"Сайт"}`, `{"@type":"Organization","@id":"#main","name":"Компанія","url":"/"}`, `{"@type":"WebSite","@id":"#main","name":"Сайт"}`},
 			want: []string{"conflicting_id: $.@id: Один @id у різних сутностей: WebSite (блок 1) і Organization (блок 2)"}},
 		"дві назви однієї організації": {blocks: []string{
-			`{"@type":"Organization","@id":"#org","name":"Люмі-Дент","url":"/"}`, `{"@type":"Article","headline":"А","author":"А","datePublished":"2026-01-01","image":"/a.jpg","publisher":{"@type":"Organization","@id":"#org","name":"Lumi-Dent"}}`},
+			`{"@type":"Organization","@id":"#org","name":"Приклад","url":"/"}`, `{"@type":"Article","headline":"А","author":"А","datePublished":"2026-01-01","image":"/a.jpg","publisher":{"@type":"Organization","@id":"#org","name":"Example"}}`},
 			want: []string{"conflicting_id: $.publisher.@id: Один @id має різні назви: Organization, блоки 1 і 2"}},
 		"посилання з типом — не порожній опис": {blocks: []string{
 			`{"@graph":[{"@type":"WebPage","@id":"#page","breadcrumb":{"@type":"BreadcrumbList","@id":"#crumbs"},"publisher":{"@type":"Organization","@id":"#org"},"about":{"@type":"Product","@id":"#gone"}},

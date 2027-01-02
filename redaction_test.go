@@ -39,7 +39,7 @@ func TestRedactURLKeepsOrdinaryParametersWorking(t *testing.T) {
 		"https://www.shop.example/siatka?page=1&cell-size=0.600-1.200",
 		"https://www.shop.example/a.webp?itok=ERttk7xJ",
 		"https://example.com/f?color=%D1%81%D0%B8%D0%BD%D1%96%D0%B9&sort=price+asc&brand%5B%5D=12",
-		"https://example.com/search?q=stainless-steel-woven-wire-mesh-0-25-mm",
+		"https://example.com/search?q=stainless-steel-garden-fence-net-0-25-mm",
 		"https://example.com/p?id=550e8400-e29b-41d4-a716-446655440000",
 		"https://example.com/p?flag&empty=",
 		"https://example.com/r?u=https://example.org/some/long/path/without/secrets",
