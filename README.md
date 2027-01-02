@@ -4,7 +4,7 @@
 
 **Shows what to fix on a website first.** It crawls the site, runs 51 technical checks and turns the findings into an ordered plan: what to change, who does it and how much the score will grow.
 
-**[Download for Windows](https://github.com/igor-zatochniy/seo-auditor/releases/latest)** · **[Try the demo](https://igor-zatochniy.github.io/portfolio/seo-auditor/)** · **[Sample client report, PDF](docs/sample-report.pdf)** · [Telegram bot](https://t.me/seoauditor_ua_bot)
+**[Download for Windows](https://github.com/igor-zatochniy/seo-auditor/releases/latest)** · **[Try the demo](https://igor-zatochniy.github.io/portfolio/seo-auditor/)** · **[Sample client report, PDF](docs/sample-report.pdf)** · [Telegram bot](https://t.me/seoauditor_ua_bot?start=auditor)
 
 ![Fix plan: score 86, twelve fixes raise it to 99, a category closed from Google comes first](docs/images/plan.webp)
 
