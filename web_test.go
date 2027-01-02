@@ -193,7 +193,7 @@ func TestFullReportAndCSVSecurity(t *testing.T) {
 	record := reportRecord{"safe_url": "https://example.com/", "title": `<script>alert("x")</script>`, "description": "=HYPERLINK(\"https://evil.example\")", "target_id": json.Number("9007199254740993"), "canonical_url": "https://example.com/", "title_truncated": true}
 	visit := func(fn func(reportRecord) error) error { return fn(record) }
 	var output bytes.Buffer
-	if err := renderFullReport(&output, webRun{ID: "test"}, webAnalytics{}, visit); err != nil {
+	if err := renderFullReport(&output, webRun{ID: "test"}, emptyReportPlan(), webAnalytics{}, visit); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(output.String(), "<script>alert") || !strings.Contains(output.String(), "&lt;script&gt;") || !strings.Contains(output.String(), "9007199254740993") {

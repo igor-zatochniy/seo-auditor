@@ -202,6 +202,19 @@ func (o *siteOverview) verdict(item planItem) (state string, left int, reason st
 	return planConfirmed, 0, ""
 }
 
+// pageTypes — типи ключових сторінок за номерами.
+func (o *siteOverview) pageTypes() map[int64]string {
+	kinds := map[int64]string{}
+	for _, section := range o.Sections {
+		for _, page := range section.Pages {
+			if page.Kind != "" {
+				kinds[page.ID] = page.Kind
+			}
+		}
+	}
+	return kinds
+}
+
 // mainPages — сторінки, від яких рахується частка, і всі відомі сторінки за номерами.
 func (o *siteOverview) mainPages() (base map[int64]bool, paths map[int64]string) {
 	base, paths = map[int64]bool{}, map[int64]string{}
@@ -368,6 +381,7 @@ func applyRechecks(ctx context.Context, q reportQuerier, id string, overview *si
 		return err
 	}
 	base, _ := overview.mainPages()
+	kinds := overview.pageTypes()
 	for _, raw := range patches {
 		var results map[string]recheckResult
 		if err = json.Unmarshal(raw, &results); err != nil {
@@ -389,7 +403,7 @@ func applyRechecks(ctx context.Context, q reportQuerier, id string, overview *si
 				}
 			}
 			issue.Targets, issue.Rows, issue.Count, issue.Pages = result.Pages, result.Rows, len(result.Pages), len(result.Pages)
-			issue.Share = pageShare(affected, base)
+			issue.Share, issue.Kinds = pageShare(affected, base, kinds), countKinds(affected, kinds)
 			issue.Points, issue.Once = issuePoints(issue.Key, issue.Priority, issue.Share), ""
 			issue.Rows = issue.Rows[:min(len(issue.Rows), overviewRows)]
 			if _, visible := snippetFields[issue.Key]; visible {

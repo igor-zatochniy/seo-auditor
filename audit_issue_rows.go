@@ -99,15 +99,27 @@ func canonicalOtherSummary(ctx context.Context, q reportQuerier, id string) (str
 		return "", err
 	}
 	_, variants, err := countListedElsewhere(ctx, q, id, where+" AND NOT "+issueCanonicalElsewhere, issueCanonicalVariant)
-	if err != nil || listed+variants == 0 {
+	if err != nil {
 		return "", err
+	}
+	wrong, err := loadWrongCanonicals(ctx, q, id)
+	if err != nil {
+		return "", err
+	}
+	for _, page := range wrong {
+		if !page.Sitemap && !page.Blocked {
+			listed++
+		}
+	}
+	if listed+variants == 0 {
+		return "", nil
 	}
 	text := fmt.Sprintf("Сторінок із canonical на іншу адресу: %d.", total)
 	if variants > 0 {
 		text += fmt.Sprintf(" З них %d — адреси з параметрами, які вказують на ту саму сторінку без них: так і має бути.", variants)
 	}
 	if listed > 0 {
-		text += fmt.Sprintf(" Ще %d уже є в проблемах «У sitemap помилкові адреси» та «Сторінки пагінації вказують canonical на першу», тому тут їх не повторено.", listed)
+		text += fmt.Sprintf(" Ще %d уже є в інших проблемах про sitemap, пагінацію та canonical, тому тут їх не повторено.", listed)
 	}
 	return text, nil
 }

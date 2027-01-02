@@ -244,7 +244,7 @@ func TestWebPipelineReportAnalyticsAndPagination(t *testing.T) {
 	app := testWebApp()
 	app.pool = pool
 	app.cfg = cfg
-	for _, format := range []string{"html", "csv"} {
+	for format, recommended := range map[string]string{"html": "Поміститься", "csv": "Recommended"} {
 		r := httptest.NewRequest("GET", "http://127.0.0.1/api/audits/"+cfg.RunID+"/export/"+format, nil)
 		r.Header.Set("Authorization", "Bearer "+testWebToken)
 		w := httptest.NewRecorder()
@@ -255,7 +255,7 @@ func TestWebPipelineReportAnalyticsAndPagination(t *testing.T) {
 		if strings.Contains(w.Body.String(), "secret-alpha") || strings.Contains(w.Body.String(), "private-value") {
 			t.Fatal("export leaked URL query value")
 		}
-		if !strings.Contains(w.Body.String(), "Recommended") || !strings.Contains(w.Body.String(), "liberation-sans-2.1.5") {
+		if !strings.Contains(w.Body.String(), recommended) || !strings.Contains(w.Body.String(), "liberation-sans-2.1.5") {
 			t.Fatal("export omitted pixel statuses or measurement model")
 		}
 	}

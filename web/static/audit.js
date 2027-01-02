@@ -98,7 +98,7 @@
     parts.result = h("section", {class: "result"});
     root.replaceChildren(
       h("header", {class: "audit-head"}, h("h1", null, o.label), parts.tabs, h("p", null, `${M.pageWord(o.checked)}, ${window.seo.ago(run.started_at)}`),
-        h("div", {class: "actions"}, menu("Експорт", "Експорт", exports.map(([format, label]) => h("a", {href: `/api/audits/${id}/export/${format}`, download: ""}, label))),
+        h("div", {class: "actions"}, menu("Експорт", "Експорт", [button("Звіт для клієнта, PDF", guard(clientReport)), exports.map(([format, label]) => h("a", {href: exportAddress(format), download: ""}, label))].flat()),
           menu("⋯", "Інші дії", [button("Копіювати завдання", copyTask), button("Повторити аудит", guard(repeat)), button("Як рахується оцінка", explainScore), button("Видалити аудит", () => confirmDelete({...run, label: o.label}, () => location.assign("/")), "danger")]))),
       parts.notes, parts.band.node, parts.board, parts.result);
     notes();
@@ -493,9 +493,26 @@
     const list = state.stage === "plan" && picked().length ? picked() : working();
     copyFor(list, `Завдання скопійовано: ${M.fixes(list.length)}`);
   }
+  // Звіт для клієнта підписує той, хто робив аудит. Підпис запам'ятовує програма, тому питаємо раз.
+  const exportAddress = format => `/api/audits/${id}/export/${format}`;
+  async function clientReport() {
+    const saved = await api("/api/report-author");
+    const field = (label, name, limit, hint) => { const input = h("input", {name, value: saved[name], maxlength: limit, placeholder: hint, autocomplete: "off"}); return {input, node: h("label", {class: "note-field"}, label, input)}; };
+    const name = field("Ім'я або компанія", "name", 80, "Олена Коваль, SEO"), contact = field("Контакт", "contact", 120, "t.me/…, пошта або телефон");
+    const send = h("button", {type: "submit", class: "primary"}, "Завантажити PDF"), dialog = h("dialog", {class: "ask", "aria-label": "Звіт для клієнта"}, h("h2", null, "Звіт для клієнта"),
+      h("p", null, "Оцінка, карта сайту й план правок. Ваш підпис стоятиме на кожній сторінці."),
+      h("form", {onsubmit: event => { event.preventDefault(); save(); }}, name.node, contact.node, h("div", {class: "actions"}, button("Скасувати", () => dialog.close()), send)));
+    const save = guard(async () => {
+      await api("/api/report-author", {name: name.input.value, contact: contact.input.value});
+      const link = h("a", {href: exportAddress("pdf"), download: ""});
+      document.body.append(link); link.click(); link.remove(); dialog.close();
+    });
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog); dialog.showModal(); (saved.name ? send : name.input).focus();
+  }
   function explainScore() {
     const dialog = h("dialog", {class: "ask", "aria-label": "Як рахується оцінка"}, h("h2", null, "Як рахується оцінка"), h("p", null, "Спершу сайт має 100 балів. Кожна проблема забирає частину: чим вона важливіша й чим більше сторінок зачіпає, тим більшу."),
-      h("ul", null, h("li", null, "Проблема на всіх сторінках забирає 15, 10, 5 або 2 бали залежно від важливості."), h("li", null, "Сторінка, якої Google не може отримати, втрачається повністю: якщо не відповідає половина сайту, це мінус 50."), h("li", null, "Перевірки, для яких бракує даних, на оцінку не впливають.")),
+      h("ul", null, h("li", null, "Проблема на всіх сторінках забирає 15, 10, 5 або 2 бали залежно від важливості."), h("li", null, "Головна, категорії й послуги важать як 10 звичайних сторінок: закрита категорія забирає з пошуку цілий розділ."), h("li", null, "Сторінка, якої Google не може отримати, втрачається повністю: якщо не відповідає половина сайту, це мінус 50."), h("li", null, "Перевірки, для яких бракує даних, на оцінку не впливають.")),
       h("p", null, "Прогноз після плану рахує та сама формула. Це робоча оцінка програми, а не оцінка Google."), h("div", {class: "actions"}, button("Зрозуміло", () => dialog.close(), "primary")));
     dialog.addEventListener("close", () => dialog.remove());
     document.body.append(dialog); dialog.showModal();
@@ -504,7 +521,7 @@
     if (!state.overview) return [];
     const mine = who => [...picked(), ...working()].filter(item => item.who === who);
     const map = () => { if (state.stage !== "plan" && state.stage !== "work") go("plan"); state.whole = true; showMap(!state.map); };
-    const commands = [picked().length && ["Взяти вибране в роботу", take], working().some(isFixed) && ["Перевірити виправлене", recheck], ["Скопіювати завдання розробнику", () => copyFor(mine("dev"), "Завдання розробнику скопійовано")],
+    const commands = [picked().length && ["Взяти вибране в роботу", take], ["Звіт для клієнта, PDF", guard(clientReport)], working().some(isFixed) && ["Перевірити виправлене", recheck], ["Скопіювати завдання розробнику", () => copyFor(mine("dev"), "Завдання розробнику скопійовано")],
       ["Скопіювати завдання контент-менеджеру", () => copyFor(mine("content"), "Завдання контент-менеджеру скопійовано")], ["Повторити аудит цього сайту", guard(repeat)], [state.map ? "Сховати карту сайту" : "Показати карту сайту", map],
       state.values && [state.byValue ? "Упорядкувати план за балами" : `Упорядкувати план за ${state.values.basis === "money" ? "грошима" : "кліками"}`, () => { go("plan"); orderBy(!state.byValue); }]].filter(Boolean).map(([title, run]) => ({title, run, kind: "Команда"}));
     for (const [title, keys] of [["Вибрати рекомендовані правки", M.starters(board.groups)], ["Вибрати всі правки", free().map(item => item.id)], ["Зняти вибір з усіх правок", []]]) commands.push({title, kind: "Команда", run: () => { go("plan"); pick(keys); }, quiet: true});

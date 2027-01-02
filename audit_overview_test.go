@@ -75,14 +75,14 @@ func TestSiteScore(t *testing.T) {
 	}{
 		{"title_missing", issueHigh, 1, 10}, {"title_missing", issueHigh, .5, 5}, {"title_missing", issueHigh, 7, 10}, {"title_missing", issueHigh, -1, 0},
 		{"http_5xx", issueCritical, .5, 50}, {"noindex", issueHigh, 1, 50}, {"noindex", issueMedium, 1, 0}, {"noindex", issueLow, 1, 0}, {"canonical_other", issueLow, 1, 0},
-		{"googlebot_blocked", issueLow, 1, 0}, {"viewport_missing", issueMedium, 1, 5}, {"title_wide", issueLow, 1, 2},
+		{"googlebot_blocked", issueLow, 1, 0}, {"viewport_missing", issueMedium, 1, 5}, {"title_wide", issueLow, 1, 2}, {"security_headers", issueLow, 1, .5}, {"canonical_wrong", issueHigh, 1, 30},
 	} {
 		if got := issuePoints(tt.key, tt.priority, tt.share); math.Abs(got-tt.want) > 1e-9 {
 			t.Errorf("%s %s %v = %v, want %v", tt.key, tt.priority, tt.share, got, tt.want)
 		}
 	}
 	base := map[int64]bool{1: true, 2: true, 3: true}
-	if got := pageShare(map[int64]bool{1: true, 9: true}, base); got != .5 {
+	if got := pageShare(map[int64]bool{1: true, 9: true}, base, nil); got != .5 {
 		t.Errorf("a page outside the base must widen it: %v", got)
 	}
 }
@@ -111,7 +111,7 @@ func TestSectionsOfTheMap(t *testing.T) {
 	}
 	raw, err := json.Marshal(overviewPage{ID: 7, Path: "/x", Code: 200, Main: true})
 	var back overviewPage
-	if err != nil || string(raw) != `[7,"/x",200,1]` || json.Unmarshal(raw, &back) != nil || back != (overviewPage{7, "/x", 200, true}) {
+	if err != nil || string(raw) != `[7,"/x",200,1]` || json.Unmarshal(raw, &back) != nil || back != (overviewPage{ID: 7, Path: "/x", Code: 200, Main: true}) {
 		t.Fatalf("page = %s, %+v, %v", raw, back, err)
 	}
 }

@@ -5,7 +5,7 @@ const reportHeaderHTML = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SEO Auditor - звіт {{.RunID}}</title>
+  <title>Технічний звіт SEO-аудиту · {{.StartedAt}}</title>
   <style>
     :root {
       color-scheme: light;
@@ -119,13 +119,13 @@ const reportHeaderHTML = `<!doctype html>
 <body>
 <main>
   <header>
-    <h1>SEO Auditor</h1>
-    <p class="subtitle">Технічний звіт для запуску {{.RunID}}</p>
+    <h1>Технічний звіт SEO-аудиту</h1>
+    <p class="subtitle">{{.StartedAt}} · перевірено адрес: {{.TotalURLs}}</p>
   </header>
   <section class="summary" aria-label="Підсумок аудиту">
     <div class="metric"><span class="metric-label">Статус</span><span class="pill {{.StatusTone}}">{{.Status}}</span></div>
-    <div class="metric"><span class="metric-label">URL у запуску</span><span class="metric-value">{{.TotalURLs}}</span></div>
-    <div class="metric"><span class="metric-label">Завдання без помилки виконання (не лише HTTP 200)</span><span class="metric-value">{{.SuccessfulURLs}}</span></div>
+    <div class="metric"><span class="metric-label">Адрес в аудиті</span><span class="metric-value">{{.TotalURLs}}</span></div>
+    <div class="metric"><span class="metric-label">Опрацьовано без збою, разом із кодами 3xx–5xx</span><span class="metric-value">{{.SuccessfulURLs}}</span></div>
     <div class="metric"><span class="metric-label">З помилками</span><span class="metric-value">{{.FailedURLs}}</span></div>
   </section>
   <dl class="run-meta">
@@ -134,7 +134,7 @@ const reportHeaderHTML = `<!doctype html>
     <div><dt>Звіт створено</dt><dd>{{.GeneratedAt}}</dd></div>
   </dl>
   <section aria-label="Технічні сигнали">
-    {{range .Analytics.Groups}}{{$group := .}}<details><summary>{{.Label}}</summary><dl>{{range .Buckets}}<dt>{{.Label}}</dt><dd>{{printf "%.1f" .Value}} <progress max="{{$group.Maximum}}" value="{{.Value}}" aria-label="{{.Label}}"></progress></dd>{{end}}</dl></details>{{end}}
+    {{range .Analytics.Groups}}{{$group := .}}<details><summary>{{.Label}}</summary><dl>{{range .Buckets}}<dt>{{.Label}}</dt><dd>{{.Shown}} <progress max="{{$group.Maximum}}" value="{{.Value}}" aria-label="{{.Label}}"></progress></dd>{{end}}</dl></details>{{end}}
   </section>
   {{template "report-diagnostics" .Diagnostics}}
   <div class="table-shell">
@@ -177,7 +177,7 @@ const reportRowHTML = `        <tr id="target-{{.TargetID}}">
 const reportFooterHTML = `      </tbody>
     </table>
   </div>
-  <footer>Дані звіту отримано з PostgreSQL. Усі значення URL та HTML-метаданих екрановано під час генерації.</footer>
+  <footer>Номер аудиту в програмі: {{.RunID}}.</footer>
 </main>
 </body>
 </html>

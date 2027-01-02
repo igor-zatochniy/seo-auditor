@@ -18,11 +18,11 @@ func TestEveryCheckIsUniqueAndDocumented(t *testing.T) {
 		}
 	}
 	// Кількість названо в документації, тому вона не має розійтися з кодом.
-	if checks := len(seen) - 1; checks != 50 || !seen[issueNotChecked] {
+	if checks := len(seen) - 1; checks != 51 || !seen[issueNotChecked] {
 		t.Fatalf("перевірок %d: оновіть README.md і docs/problem-checks.md", checks)
 	}
 	doc, err := os.ReadFile("docs/problem-checks.md")
-	if err != nil || !strings.Contains(string(doc), "50 перевірок") {
+	if err != nil || !strings.Contains(string(doc), "51 перевірку") {
 		t.Fatalf("docs/problem-checks.md: %v", err)
 	}
 }

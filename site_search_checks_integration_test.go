@@ -179,6 +179,47 @@ func TestSitemapErrorsExplainEveryWrongAddress(t *testing.T) {
 	site.state(t, "sitemap_errors", checkFailed, "Помилкових адрес: 10 із 12 перевірених у sitemap (83,3%). Адрес з іншим протоколом або www: 3.")
 }
 
+// Товари з canonical на головну потрібні в пошуку: виправити треба canonical, а не sitemap.
+func TestWrongCanonicalIsNotBlamedOnTheSitemap(t *testing.T) {
+	site := auditTestSite(t, siteCrawlOptions{UseSitemaps: true}, func(port func() string) map[string]http.HandlerFunc {
+		words := func(seed string) string {
+			return strings.TrimSpace(strings.Repeat(seed+" світло метал "+seed+" скло кабель "+seed+" плафон ", 12))
+		}
+		product := func(name string) string {
+			return `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"` + name + `","offers":{"@type":"Offer","price":"10","priceCurrency":"UAH"}}</script>`
+		}
+		return map[string]http.HandlerFunc{"site.test": func(w http.ResponseWriter, r *http.Request) {
+			base := "http://site.test:" + port()
+			canonical := func(path string) string { return `<link rel="canonical" href="` + base + path + `">` }
+			switch path := r.URL.Path; path {
+			case "/sitemap.xml":
+				testSitemap(w, base+"/", base+"/lampy", base+"/nord", base+"/lumo", base+"/nord-red", base+"/vega")
+			case "/":
+				htmlPage(w, "<title>Магазин світла</title>"+canonical("/"), `<h1>Магазин</h1><a href="/lampy">Лампи</a><a href="/index.php">Головна</a><a href="/about">Про нас</a><p>`+words("дім")+"</p>")
+			case "/index.php":
+				htmlPage(w, "<title>Магазин світла</title>"+canonical("/"), `<h1>Магазин</h1><a href="/lampy">Лампи</a><p>`+words("дім")+"</p>")
+			case "/about":
+				htmlPage(w, "<title>Про нас</title>"+canonical("/"), "<h1>Про нас</h1><p>"+words("команда")+"</p>")
+			case "/lampy":
+				htmlPage(w, "<title>Лампи</title>"+canonical("/lampy"), `<h1>Лампи</h1><a href="/nord">1</a><a href="/lumo">2</a><a href="/nord-red">3</a><a href="/vega">4</a><p>`+words("каталог")+"</p>")
+			case "/nord", "/lumo":
+				htmlPage(w, "<title>Лампа "+path+"</title>"+canonical(map[string]string{"/nord": "/nord", "/lumo": "/"}[path])+product(path), "<h1>Лампа "+path+"</h1><p>"+words("товар"+path)+"</p>")
+			case "/vega":
+				htmlPage(w, "<title>Лампа Vega</title>"+canonical("/lampy")+product("Vega"), "<h1>Vega</h1><p>"+words("вега")+"</p>")
+			case "/nord-red":
+				htmlPage(w, "<title>Лампа Nord червона</title>"+canonical("/nord")+product("Nord"), "<h1>Nord червона</h1><p>"+words("товар/nord")+"</p>")
+			default:
+				http.NotFound(w, r)
+			}
+		}}
+	})
+	site.expect(t, "canonical_wrong", map[string]string{"site.test/lumo": "Є в sitemap", "site.test/vega": "сторінку іншого типу: http://site.test:" + site.port + "/lampy", "site.test/about": "на головну"})
+	site.expect(t, "sitemap_errors", map[string]string{"site.test/nord-red": "Canonical веде на іншу адресу"})
+	site.expect(t, "canonical_other", map[string]string{"site.test/index.php": "site.test"})
+	site.state(t, "sitemap_errors", checkFailed, "Помилкових адрес: 1 із 6 перевірених у sitemap (16,7%). Ще 2 адреси мають canonical на іншу сторінку помилково")
+	site.state(t, "canonical_other", checkFailed, "Сторінок із canonical на іншу адресу: 5.")
+}
+
 func TestSitemapCheckNeedsData(t *testing.T) {
 	handler := func(entries int, present bool) func(func() string) map[string]http.HandlerFunc {
 		return func(port func() string) map[string]http.HandlerFunc {

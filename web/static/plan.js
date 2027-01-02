@@ -36,6 +36,18 @@
   const serious = item => item.priority === "critical" || item.priority === "high";
   const ACTIVE = new Set(["todo", "fixed", "left", "unverified"]);
 
+  // Ключові сторінки: одна закрита категорія важить більше за десяток товарів.
+  const keyPages = item => Object.values(item.kinds || {}).reduce((sum, count) => sum + count, 0);
+  // Google не покаже категорію, послугу або головну: з цього починають.
+  const urgent = item => Boolean(item.hidden) && keyPages(item) > 0;
+  // Важлива проблема серйозна, коли вона масова, дорога, на ключовій сторінці або ховає сторінки від Google.
+  const hot = item => item.count >= 10 || item.pages >= 10 || item.points >= 2 || keyPages(item) > 0 || Boolean(item.hidden) && item.pages >= 3;
+  function addKinds(a = {}, b = {}) {
+    const sum = {...a};
+    for (const [kind, count] of Object.entries(b)) sum[kind] = (sum[kind] || 0) + count;
+    return sum;
+  }
+
   // merge зводить рівні однієї перевірки в одну правку: виконавцеві байдуже, що звіт рахує їх окремо.
   // ids — усі знахідки, які вона закриває: саме їх бере в роботу план.
   function merge(issues) {
@@ -48,7 +60,7 @@
       items.set(id, {...first, id, ids: [...same.ids, issue.id], count: first.count + second.count, points: first.points + second.points, share: Math.min(1, first.share + second.share), targets,
         ...(first.value == null ? {} : {value: first.value + second.value, worth: first.worth + second.worth, place: Math.min(first.place, second.place)}),
         pages: targets.length ? Math.max(targets.length, first.pages, second.pages) : first.pages + second.pages, rows: [...(first.rows || []), ...(second.rows || [])].slice(0, 50),
-        once: first.once || second.once, local: first.local && second.local, site: first.site || second.site});
+        once: first.once || second.once, local: first.local && second.local, site: first.site || second.site, kinds: addKinds(first.kinds, second.kinds), hidden: first.hidden || second.hidden});
     }
     return [...items.values()].sort((a, b) => b.points - a.points);
   }
@@ -89,8 +101,9 @@
       else if (lost(item)) owners.push(item);
       else if (item.fresh) groups.fresh.push(item);
       else if (!serious(item)) soft.push(item);
-      else (item.count >= 10 || item.pages >= 10 || item.points >= 2 ? groups.hot : groups.spot).push(item);
+      else (hot(item) ? groups.hot : groups.spot).push(item);
     }
+    groups.hot.sort((a, b) => urgent(b) - urgent(a));
     // Зниклі сторінки лишаються однією правкою і в плані, і в роботі.
     const taken = working.filter(lost), one = owners.length ? goneItem(gone, owners) : taken.length ? goneItem(gone, taken) : null;
     if (owners.length) groups.fresh.unshift(one);
@@ -135,7 +148,13 @@
     if (item.id !== "gone" && item.fresh && item.fresh < item.count) return `нових ${num(item.fresh)} із ${num(item.count)}`;
     if (item.once === "template") return `${pageWord(item.pages)}, шаблон`;
     if (item.once === "setting") return "одна правка";
-    return item.pages > 0 ? pageWord(item.pages) : plural(item.count, "адреса", "адреси", "адрес");
+    return item.pages > 0 ? pageWord(item.pages) + kindWords(item) : plural(item.count, "адреса", "адреси", "адрес");
+  }
+  // «1 сторінка, категорія» пояснює, чому правка стоїть вище за масові дрібниці.
+  function kindWords({pages, kinds = {}}) {
+    const {home = 0, category = 0, service = 0} = kinds, one = pages === 1;
+    const words = [home && (home === 1 ? "головна" : plural(home, "головна", "головні", "головних")), category && (one ? "категорія" : plural(category, "категорія", "категорії", "категорій")), service && (one ? "послуга" : plural(service, "послуга", "послуги", "послуг"))].filter(Boolean);
+    return words.length ? `, ${one ? "" : "з них "}${words.length > 1 ? words.slice(0, -1).join(", ") + " і " + words.at(-1) : words[0]}` : "";
   }
 
   // Карта: на невеликому сайті квадрат — сторінка, на великому — кілька сусідніх сторінок розділу.
@@ -200,6 +219,7 @@
     if (issue.now) return issue.now;
     if (issue.key === "security_headers") return "Немає " + issue.rows.map(row => /^Немає (.+?) —/.exec(row.found)?.[1]).filter(Boolean).join(", ");
     if (!row) return "";
+    if (issue.key === "ai_search_blocked") return "Закрито для " + issue.rows.map(entry => entry.found.split(":")[0]).join(", ");
     if (BY_ADDRESS.has(issue.key) && row.url) return `${issue.key === "broken_external" ? row.url : path(row.url)} → ${row.http || "не відповідає"}`;
     if (issue.key === "host_variants" && row.url) return row.http ? `${row.url} → ${row.http}` : `${row.url}: ${((row.found || "").split("\n")[1] || "не відповідає").trim()}`;
     const line = (row.found || "").split("\n")[0].trim();

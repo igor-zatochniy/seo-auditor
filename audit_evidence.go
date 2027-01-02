@@ -141,6 +141,9 @@ func describeRoute(key string, row auditIssueRow, base int) *issueRoute {
 		first := evidenceAfter(row.Evidence, "на першу: ")
 		page.Code = canonicalTag
 		return &issueRoute{Now: []routeStep{page, {Text: first}}, Want: []routeStep{{Text: row.URL, Code: canonicalTag}, {Text: row.URL}}}
+	case "canonical_wrong":
+		page.Code = canonicalTag
+		return &issueRoute{Now: []routeStep{page, {Text: evidenceAfter(row.Evidence, ": ")}}, Want: []routeStep{{Text: row.URL, Code: canonicalTag}, {Text: row.URL}}}
 	case "canonical_other":
 		page.Code, page.Bad = canonicalTag, false
 		return &issueRoute{Now: []routeStep{page, {Text: evidenceAfter(row.Evidence, "")}}, Want: []routeStep{page, {Text: row.URL}}, Note: "Якщо сторінка потрібна в пошуку, canonical має вести на неї саму."}

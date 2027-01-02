@@ -163,7 +163,7 @@ dialog.run-dialog{width:min(480px,calc(100% - 32px));max-height:80vh;padding:26p
 
 .data{padding:24px 28px 40px;min-width:0}.data .view-tabs{flex-wrap:wrap;gap:0 22px}.data .view-tabs button{min-width:0;font-weight:500}.data .target-states{margin-top:14px}.data .summary{border:0;border-radius:14px;padding:18px 0}.data .badge{white-space:nowrap;overflow-wrap:normal}.data #routes .badge,.data #duplicates .badge{white-space:normal}
 dialog.ask{width:min(540px,calc(100% - 32px));padding:26px 28px;border-radius:16px}
-.ask h2{font-size:21px;font-weight:600}.ask .muted{font-size:15px}.ask .actions{justify-content:flex-end;margin-top:22px}.ask p:empty{display:none}.ask ul{padding-left:20px}.ask li{margin:6px 0}
+.ask h2{font-size:21px;font-weight:600}.ask .muted{font-size:15px}.ask .actions{justify-content:flex-end;margin-top:22px}.ask p:empty{display:none}.ask form{display:grid;gap:16px;margin-top:18px}.ask ul{padding-left:20px}.ask li{margin:6px 0}
 
 @media(max-width:1086px){.fixes{padding-right:16px}.side-panel{position:static;max-height:none;padding:0 16px 20px}}
 @media(max-width:760px){.result,.data,.audit-head,.band,.notes:not(:empty){padding-left:18px;padding-right:18px}.fixes,.side-panel{padding-left:6px;padding-right:6px}.audit-head>p{margin-left:0;flex-basis:100%;order:5}.band .big{width:100%}.detail,.map{padding:20px 16px}.map-row>span{flex-basis:64px}}

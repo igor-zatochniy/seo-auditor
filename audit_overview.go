@@ -18,7 +18,7 @@ import (
 
 const (
 	// overviewVersion змінюється разом із формулою, перевірками або форматом підсумку.
-	overviewVersion     = 3
+	overviewVersion     = 4
 	overviewRows        = 50 // прикладів на одну правку; решта є в експорті
 	overviewKeys        = 5000
 	overviewSections    = 9
@@ -63,6 +63,10 @@ type overviewIssue struct {
 	Keys    []uint32 `json:"keys,omitempty"`
 	// Outside — сторінки поза основними: вони розширюють знаменник частки.
 	Outside int `json:"outside,omitempty"`
+	// Kinds — скільки серед них ключових: головна, категорії, послуги.
+	Kinds map[string]int `json:"kinds,omitempty"`
+	// Hidden — через цю проблему Google не покаже сторінку взагалі.
+	Hidden bool `json:"hidden,omitempty"`
 	// Site — частку рахує не кількість сторінок, а сама перевірка.
 	Site bool `json:"site,omitempty"`
 	// Route і Snippet показують доказ так, як його бачать люди й боти.
@@ -76,21 +80,26 @@ type overviewPage struct {
 	Code int
 	// Main — сторінка, яку Google може показати; від таких рахується частка.
 	Main bool
+	// Kind — ключова сторінка: головна, категорія або послуга. Решта без позначки.
+	Kind string
 }
 
-// MarshalJSON стискає сторінку до [номер, адреса, код, основна]: на великому
-// сайті таких записів десятки тисяч.
+// MarshalJSON стискає сторінку до [номер, адреса, код, основна, тип]: на великому
+// сайті таких записів десятки тисяч, тому порожній тип не пишемо.
 func (p overviewPage) MarshalJSON() ([]byte, error) {
 	main := 0
 	if p.Main {
 		main = 1
+	}
+	if p.Kind != "" {
+		return json.Marshal([5]any{p.ID, p.Path, p.Code, main, p.Kind})
 	}
 	return json.Marshal([4]any{p.ID, p.Path, p.Code, main})
 }
 
 func (p *overviewPage) UnmarshalJSON(raw []byte) error {
 	main := 0
-	if err := json.Unmarshal(raw, &[]any{&p.ID, &p.Path, &p.Code, &main}); err != nil {
+	if err := json.Unmarshal(raw, &[]any{&p.ID, &p.Path, &p.Code, &main, &p.Kind}); err != nil {
 		return err
 	}
 	p.Main = main == 1
@@ -306,8 +315,16 @@ func buildOverview(ctx context.Context, q reportQuerier, run webRun) (*siteOverv
 	if err != nil {
 		return nil, err
 	}
+	types, err := loadPageKinds(ctx, q, run.ID)
+	if err != nil {
+		return nil, err
+	}
 	base, known := map[int64]bool{}, map[int64]bool{}
-	for _, page := range pages {
+	for i := range pages {
+		page := &pages[i]
+		if kind := types.kinds[page.ID]; keyPage(kind) {
+			page.Kind = kind
+		}
 		known[page.ID] = true
 		if page.Main {
 			base[page.ID] = true
@@ -316,7 +333,7 @@ func buildOverview(ctx context.Context, q reportQuerier, run webRun) (*siteOverv
 	overview.Base, overview.Checked, overview.Sections = len(base), len(pages), groupOverviewPages(pages, urls)
 	var checks []auditCheck
 	for _, issue := range auditIssues {
-		found, check, err := collectOverviewIssue(ctx, q, run.ID, issue, base, known, facts)
+		found, check, err := collectOverviewIssue(ctx, q, run.ID, issue, base, known, types.kinds, facts)
 		if err != nil {
 			return nil, err
 		}
@@ -363,7 +380,7 @@ func (o *siteOverview) finish() {
 	})
 }
 
-func collectOverviewIssue(ctx context.Context, q reportQuerier, id string, issue auditIssue, base, known map[int64]bool, facts *checkFacts) ([]overviewIssue, auditCheck, error) {
+func collectOverviewIssue(ctx context.Context, q reportQuerier, id string, issue auditIssue, base, known map[int64]bool, kinds map[int64]string, facts *checkFacts) ([]overviewIssue, auditCheck, error) {
 	groups := map[string]*issueCollector{}
 	count := 0
 	err := visitIssueRows(ctx, q, id, issue, func(row auditIssueRow) error {
@@ -405,7 +422,7 @@ func collectOverviewIssue(ctx context.Context, q reportQuerier, id string, issue
 	var result []overviewIssue
 	for _, priority := range issuePriorities {
 		if group := groups[priority.Key]; group != nil {
-			result = append(result, group.finish(issue, count, base, known, facts, check.Summary))
+			result = append(result, group.finish(issue, count, base, known, kinds, facts, check.Summary))
 		}
 	}
 	return result, check, nil
@@ -433,7 +450,7 @@ func (c *issueCollector) add(row auditIssueRow) {
 	c.mostly = max(c.mostly, row.Reach)
 }
 
-func (c *issueCollector) finish(issue auditIssue, total int, base, known map[int64]bool, facts *checkFacts, summary string) overviewIssue {
+func (c *issueCollector) finish(issue auditIssue, total int, base, known map[int64]bool, kinds map[int64]string, facts *checkFacts, summary string) overviewIssue {
 	result, advice := c.issue, issueAdvices[issue.Key]
 	first := ""
 	if len(result.Rows) > 0 {
@@ -452,7 +469,7 @@ func (c *issueCollector) finish(issue auditIssue, total int, base, known map[int
 		}
 	}
 	slices.Sort(result.Targets)
-	result.Pages, result.Share = len(affected), pageShare(affected, base)
+	result.Pages, result.Share = len(affected), pageShare(affected, base, kinds)
 	group := float64(result.Count) / float64(max(1, total))
 	switch issue.Key {
 	case "sitemap_errors":
@@ -480,7 +497,7 @@ func (c *issueCollector) finish(issue auditIssue, total int, base, known map[int
 	switch {
 	case advice.Setting:
 		result.Once = "setting"
-	case advice.Template && result.Share >= templateShare && result.Pages >= templatePages && (c.mostly == 0 || float64(c.mostly) >= templateShare*float64(len(base))):
+	case advice.Template && (result.Site && result.Share >= templateShare || !result.Site && pageShare(affected, base, nil) >= templateShare) && result.Pages >= templatePages && (c.mostly == 0 || float64(c.mostly) >= templateShare*float64(len(base))):
 		result.Once = "template"
 	}
 	// Окремо від сайту можна довести лише те, що видно на самій сторінці.
@@ -492,6 +509,10 @@ func (c *issueCollector) finish(issue auditIssue, total int, base, known map[int
 		slices.Sort(result.Keys)
 	}
 	result.Route = describeRoute(issue.Key, c.first, len(base))
+	result.Hidden = !result.Review && slices.Contains(hidingIssues, issue.Key)
+	if !result.Site && reachSQL[issue.Key] == "" {
+		result.Kinds = countKinds(affected, kinds)
+	}
 	return result
 }
 

@@ -63,19 +63,28 @@ func TestUncheckedLinkLookupUsesStableRunParameter(t *testing.T) {
 
 func TestFullReportKeepsMetricsCollapsedAndEscaped(t *testing.T) {
 	var output strings.Builder
-	err := renderFullReport(&output, webRun{ID: "test"}, webAnalytics{}, func(visit func(reportRecord) error) error {
-		return visit(reportRecord{"target_id": int64(1), "safe_url": "https://example.com/", "title": "<script>alert(1)</script>", "h1": "Complete heading"})
+	score := 89.9
+	plan := &reportPlan{Overview: &siteOverview{Score: &score, Checked: 21}, After: &score, Site: "магазин.укр", Date: "1 січня 2027", Author: reportAuthor{Name: "<b>Олена</b>", Contact: "@olena"}, Summary: "Сайт у порядку."}
+	err := renderFullReport(&output, webRun{ID: "test"}, plan, webAnalytics{}, func(visit func(reportRecord) error) error {
+		return visit(reportRecord{"target_id": int64(1), "safe_url": "https://example.com/", "title": "<script>alert(1)</script>", "title_status": "High truncation risk", "scan_status": "completed", "h1": "Complete heading"})
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	html := output.String()
-	for _, want := range []string{"<details><summary>Повні метрики</summary><dl>", "&lt;script&gt;alert(1)&lt;/script&gt;", "Complete heading", "id=\"target-1\""} {
+	for _, want := range []string{"<details><summary>Повні метрики</summary><dl>", "&lt;script&gt;alert(1)&lt;/script&gt;", "Complete heading", "id=\"target-1\"",
+		"<h1>магазин.укр</h1>", "Перевірено 21 сторінку · &lt;b&gt;Олена&lt;/b&gt; · @olena", "<strong>90</strong>", "зі 100", "Кінець обріжеться", "Завершено", "Номер аудиту в програмі: test"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("report omitted %q", want)
 		}
+	}
+	// Людині потрібен сайт, а не номер аудиту, і одна мова замість двох.
+	if body := html[:strings.Index(html, "Повні результати")]; strings.Contains(body, "test") || strings.Contains(html, "truncat") || strings.Contains(html, "Recommended") {
+		t.Fatal("the report must not start with the audit number or mix languages")
 	}
 	if strings.Contains(html, "<script") || strings.Contains(html, "<details open") {
 		t.Fatal("report executed or eagerly displayed untrusted metrics")
 	}
 }
+
+func emptyReportPlan() *reportPlan { return &reportPlan{Overview: &siteOverview{}} }

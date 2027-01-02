@@ -3,19 +3,23 @@ package main
 import "math"
 
 // Оцінка сайту — це 100 балів мінус втрати за знайденими проблемами. Кожна
-// проблема забирає «важливість × частка сторінок», тому правки можна складати:
+// проблема забирає «важливість × частка сторінок», де ключові сторінки важать
+// більше за звичайні. Правки можна складати:
 // прогноз після плану рахує та сама формула, що й наступний аудит.
 // Це робоча оцінка програми, а не оцінка Google.
 var scoreWeights = map[string]float64{issueCritical: 15, issueHigh: 10, issueMedium: 5, issueLow: 2}
 
 // Сторінка, яку Google не може отримати або показати, втрачена повністю, хоч би
-// якими добрими були решта її ознак.
+// якими добрими були решта її ознак. Заголовки безпеки потрібні людям, але на позиції
+// не впливають, тому не мають випереджати справжні помилки SEO.
 var scoreWeightsByIssue = map[string]float64{
 	"http_5xx":           100,
 	"request_failed":     100,
 	"robots_unavailable": 100,
 	"googlebot_blocked":  60,
 	"noindex":            50,
+	"canonical_wrong":    30,
+	"security_headers":   0.5,
 }
 
 func scoreWeight(key, priority string) float64 {
@@ -53,16 +57,22 @@ func siteScore(base int, issues []overviewIssue) *float64 {
 }
 
 // pageShare — частка сторінок із проблемою серед основних сторінок. Сторінки
-// поза основними, наприклад із помилкою сервера, розширюють знаменник.
-func pageShare(affected map[int64]bool, base map[int64]bool) float64 {
-	outside := 0
-	for id := range affected {
-		if !base[id] {
-			outside++
-		}
-	}
+// поза основними, наприклад із помилкою сервера, розширюють знаменник. kinds
+// робить частку зваженою: ключова сторінка важить як десять звичайних.
+func pageShare(affected, base map[int64]bool, kinds map[int64]string) float64 {
 	if len(affected) == 0 {
 		return 0
 	}
-	return float64(len(affected)) / float64(len(base)+outside)
+	hit, all := 0.0, 0.0
+	for id := range base {
+		all += pageWeight(kinds[id])
+	}
+	for id := range affected {
+		weight := pageWeight(kinds[id])
+		hit += weight
+		if !base[id] {
+			all += weight
+		}
+	}
+	return hit / all
 }

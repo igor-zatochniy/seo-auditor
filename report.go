@@ -414,7 +414,7 @@ func renderAuditReport(writer io.Writer, summary auditReportSummary, next report
 			return fmt.Errorf("render report row: %w", err)
 		}
 	}
-	if err := reportFooterTemplate.Execute(buffered, nil); err != nil {
+	if err := reportFooterTemplate.Execute(buffered, summary); err != nil {
 		return fmt.Errorf("render report footer: %w", err)
 	}
 	if err := buffered.Flush(); err != nil {

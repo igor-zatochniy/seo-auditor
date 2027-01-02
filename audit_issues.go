@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/csv"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/igor-zatochniy/seo-auditor/internal/clientreport"
 )
 
 const maxIssueRowsInHTML = 200
@@ -53,6 +56,8 @@ type auditIssue struct {
 	rows issueSource
 	// extra додає рядки, яких немає серед перевірених сторінок.
 	extra issueSource
+	// skip — сторінки, про які вже каже точніша перевірка.
+	skip func(context.Context, reportQuerier, string) (map[int64]bool, error)
 	// summary коротко описує масштаб проблеми, наприклад частку сторінок sitemap.
 	summary func(context.Context, reportQuerier, string) (string, error)
 	// explain перетворює технічний запис про збій на зрозумілу причину.
@@ -149,7 +154,7 @@ var auditIssues = []auditIssue{
 		Fix:   "robots.txt має повертати 200 або 404. За помилки сервера пошукові системи можуть призупинити обхід усього сайту.",
 		where: "r.scan_status='failed' AND r.error_code='robots_unavailable'", evidence: "r.error_message", explain: failureReason},
 	{Key: "sitemap_errors", needs: needSitemap | ownScope, Priority: issueCritical, Title: "У sitemap помилкові адреси",
-		Fix:  "Залиште в sitemap лише адреси, які відповідають 200, відкриті для індексації та вказують canonical на себе. Інакше Google витрачає обхід на непотрібні адреси й менше довіряє файлу.",
+		Fix:  "Приберіть із sitemap те, що сторінкою вже не є: помилки, редиректи, копії. Якщо закрита сторінка потрібна в пошуку, не прибирайте її, а відкрийте для індексації.",
 		rows: sitemapIssueRows, summary: sitemapIssueSummary},
 	{Key: "googlebot_blocked", Priority: issueCritical, also: []string{issueLow}, Title: "Сторінка відкривається, але закрита для Googlebot",
 		Fix:   "Приберіть зайву заборону з групи Googlebot у robots.txt. Перевірка дивиться саме на Googlebot, тому сторінка може бути видимою для людей та інших роботів і водночас не потрапляти в Google.",
@@ -175,6 +180,9 @@ var auditIssues = []auditIssue{
 		// Фільтри, сортування та пагінацію закривають свідомо; у sitemap такій сторінці не місце.
 		priority: "CASE WHEN NOT COALESCE(n.in_sitemap,FALSE) AND (r.safe_url LIKE '%?%' OR r.checks->'pagination' IS NOT NULL) THEN '" + issueLow +
 			"' WHEN " + noindexLooksIntended + " THEN '" + issueMedium + "' END"},
+	{Key: "canonical_wrong", needs: needResults, Priority: issueHigh, Title: "Canonical веде на сторінку з іншим вмістом",
+		Fix:  "Вкажіть на кожній із цих сторінок canonical на неї саму. Найчастіше адресу головної чи категорії записано в шаблоні або в налаштуваннях SEO-модуля, тоді досить однієї правки. Із sitemap такі сторінки не прибирайте: вони потрібні в пошуку.",
+		rows: wrongCanonicalRows},
 	{Key: "broken_resources", needs: needResources, Priority: issueHigh, Title: "Не відкриваються картинки, файли, стилі або скрипти сайту",
 		Fix:  "Поверніть файл на місце або замініть адресу на сторінках. Файл із шаблону достатньо виправити один раз.",
 		rows: resourceIssueRows("x.state='broken' AND (x.internal OR x.kind<>'external' AND " + siteVariantResource + ")")},
@@ -301,7 +309,7 @@ var auditIssues = []auditIssue{
 		where: issueIndexable + " AND " + resultFilters["canonical_missing"], evidence: "''"},
 	{Key: "canonical_other", Priority: issueLow, Title: "Canonical вказує на іншу сторінку",
 		Fix:   "Перевірте намір: така сторінка просить індексувати іншу адресу замість себе.",
-		where: resultFilters["canonical_other"] + issueNotClosed + " AND NOT " + issueCanonicalElsewhere + " AND NOT " + issueCanonicalVariant, evidence: issueCanonicalAddress, summary: canonicalOtherSummary},
+		where: resultFilters["canonical_other"] + issueNotClosed + " AND NOT " + issueCanonicalElsewhere + " AND NOT " + issueCanonicalVariant, evidence: issueCanonicalAddress, summary: canonicalOtherSummary, skip: wrongCanonicalPages},
 	{Key: "deep_page", needs: needGraph, Priority: issueLow, Title: "Понад 3 кліки від старту",
 		Fix:   "Додайте посилання на важливі сторінки з головної або розділів.",
 		where: issueIndexable + " AND " + fmt.Sprintf(issueNotPagination, "r") + " AND " + resultFilters["deep_pages"], evidence: "'Кліків: '||n.crawl_depth"},
@@ -355,6 +363,13 @@ func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue audit
 	if priority == "" {
 		priority = "NULL"
 	}
+	var skipped map[int64]bool
+	if issue.skip != nil {
+		var err error
+		if skipped, err = issue.skip(ctx, q, id); err != nil {
+			return fmt.Errorf("read audit issue %s: %w", issue.Key, err)
+		}
+	}
 	rows, err := q.Query(ctx, `SELECT r.target_id,r.safe_url,r.status_code,LEFT(COALESCE((`+issue.evidence+`)::TEXT,''),2000),COALESCE((`+priority+`)::TEXT,'`+issue.Priority+`'),
 		CASE WHEN r.scan_status='redirect' THEN COALESCE(r.redirect_url,'') ELSE '' END
 		FROM audit_results r LEFT JOIN audit_site_nodes n ON n.run_id=r.run_id AND n.target_id=r.target_id
@@ -370,6 +385,9 @@ func visitIssueRows(ctx context.Context, q reportQuerier, id string, issue audit
 		var next string
 		if err = rows.Scan(&row.TargetID, &row.URL, &code, &row.Evidence, &row.Priority, &next); err != nil {
 			return fmt.Errorf("scan audit issue %s: %w", issue.Key, err)
+		}
+		if skipped[row.TargetID] {
+			continue
 		}
 		row.URL, row.Evidence = redactURL(row.URL), redactText(row.Evidence)
 		if issue.explain != nil {
@@ -433,9 +451,11 @@ type auditIssueGroup struct {
 	Anchor        string
 	Summary       string
 	PriorityLabel string
-	Count         int
-	Hidden        int
-	Rows          []auditIssueRow
+	// Gain — скільки балів додасть правка.
+	Gain   string
+	Count  int
+	Hidden int
+	Rows   []auditIssueRow
 }
 
 type auditIssueTotal struct {
@@ -445,6 +465,7 @@ type auditIssueTotal struct {
 
 type auditIssuesReport struct {
 	Run       webRun
+	Plan      *reportPlan
 	Status    string
 	Started   string
 	Generated string
@@ -519,8 +540,30 @@ func loadIssuesReport(ctx context.Context, q reportQuerier, run webRun) (auditIs
 	return report, nil
 }
 
-var issuesReportTemplate = template.Must(template.New("audit-issues").Parse(`<!doctype html>
-<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SEO-проблеми · {{.Run.ID}}</title>
+// follow ставить проблеми в порядку плану: його людина бачить у програмі та в PDF.
+func (r *auditIssuesReport) follow(plan *reportPlan) {
+	r.Plan = plan
+	place, gain := map[string]int{}, map[string]string{}
+	for i, item := range slices.Concat(plan.Fixes, plan.Reviews) {
+		for _, id := range item.IDs {
+			place[id] = i + 1
+		}
+	}
+	for _, issue := range plan.Overview.Issues {
+		gain[issue.ID] = clientreport.Gain(issue.Points)
+	}
+	for i := range r.Groups {
+		r.Groups[i].Gain = gain[r.Groups[i].Anchor]
+	}
+	// Відкладене людиною й те, чого не вдалося перевірити, стоїть у кінці.
+	slices.SortStableFunc(r.Groups, func(a, b auditIssueGroup) int {
+		rank := func(group auditIssueGroup) int { return cmp.Or(place[group.Anchor], len(place)+1) }
+		return cmp.Compare(rank(a), rank(b))
+	})
+}
+
+var issuesReportTemplate = template.Must(reportHeadTemplate().New("audit-issues").Parse(`<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SEO-аудит {{.Plan.Site}} · {{.Plan.Date}}</title>
 <style>
 :root{color-scheme:light;--ink:#222b31;--muted:#5d6b73;--line:#dde5e7;--critical:#ae2e3a;--high:#8b5913;--medium:#256bbb;--low:#5d6b73}
 *{box-sizing:border-box}body{margin:0;background:#f6f8f9;color:var(--ink);font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -531,21 +574,20 @@ main{max-width:1160px;margin:0 auto;padding:32px 24px 64px}h1{font-size:26px;mar
 .label{font-size:12px;font-weight:650}.critical .label{color:var(--critical)}.high .label{color:var(--high)}.medium .label{color:var(--medium)}.low .label{color:var(--low)}
 table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px;table-layout:fixed}th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}th{color:var(--muted);font-weight:600}
 td.detail{white-space:pre-wrap}col.http{width:64px}a{color:inherit}.fix{margin:8px 0 0}nav table{background:#fff;border:1px solid var(--line)}nav col.count{width:90px}nav col.priority{width:120px}
-table.checks{background:#fff;border:1px solid var(--line)}col.state{width:170px}.passed .label{color:#1d6b45}.failed .label{color:var(--critical)}.partial .label,.insufficient .label{color:var(--muted)}
+{{template "head-style"}}nav col.gain{width:80px}table.checks{background:#fff;border:1px solid var(--line)}col.state{width:170px}.passed .label{color:#1d6b45}.failed .label{color:var(--critical)}.partial .label,.insufficient .label{color:var(--muted)}
 @media(max-width:640px){main{padding:20px 14px 40px}}@media print{body{background:#fff}main{max-width:none;padding:0}.issue{break-inside:auto}}
 </style></head><body><main>
-<h1>Список SEO-проблем</h1>
-<p class="muted">{{with .Coverage}}<span class="url">{{.Root}}</span> · {{end}}Аудит {{.Run.ID}} · {{.Started}} · {{.Status}} · URL в аудиті: {{.Run.Total}}</p>
+{{template "head" .Plan}}
 {{with .Notice}}{{if eq .Kind "redirect_followed"}}<p class="note">Адреса <span class="url">{{.From}}</span> перенаправляє на <span class="url">{{.To}}</span>. Обхід виконано з кінцевої адреси.</p>{{end}}
 {{if eq .Kind "redirect_external"}}<p class="note"><strong>Перевірено лише редирект.</strong> <span class="url">{{.From}}</span> веде на інший сайт: <span class="url">{{.To}}</span>. Запустіть аудит кінцевої адреси.</p>{{end}}
 {{if eq .Kind "rate_limited"}}<p class="note"><strong>Обхід зупинено достроково:</strong> сервер обмежував запити. Список стосується лише перевірених сторінок.</p>{{end}}
 {{if eq .Kind "unreachable"}}<p class="note"><strong>Обхід зупинено достроково:</strong> зник зв'язок із сайтом. Список стосується лише перевірених сторінок.</p>{{end}}{{end}}
 {{with .Coverage}}{{if .Partial}}<p class="note">Перевірено не весь сайт{{if .Reasons}}: {{range $i, $reason := .Reasons}}{{if $i}}; {{end}}{{$reason}}{{end}}{{end}}. На неперевірених сторінках можуть бути інші проблеми.</p>{{end}}{{end}}
 <div class="totals">{{range .Totals}}<div class="{{.Key}}"><span class="label">{{.Label}} пріоритет</span><strong>{{.Issues}}</strong><span class="muted">типів проблем · випадків: {{.Pages}}</span></div>{{end}}</div>
-{{if .Groups}}<nav aria-label="Перелік проблем"><table><colgroup><col class="priority"><col><col class="count"></colgroup><thead><tr><th>Пріоритет</th><th>Проблема</th><th>URL</th></tr></thead><tbody>
-{{range .Groups}}<tr class="{{.Priority}}"><td><span class="label">{{.PriorityLabel}}</span></td><td><a href="#{{.Anchor}}">{{.Title}}</a></td><td>{{.Count}}</td></tr>{{end}}</tbody></table></nav>
+{{if .Groups}}<nav aria-label="Перелік проблем"><table><colgroup><col class="priority"><col><col class="count"><col class="gain"></colgroup><thead><tr><th>Пріоритет</th><th>Проблема</th><th>Адрес</th><th>Балів</th></tr></thead><tbody>
+{{range .Groups}}<tr class="{{.Priority}}"><td><span class="label">{{.PriorityLabel}}</span></td><td><a href="#{{.Anchor}}">{{.Title}}</a></td><td>{{.Count}}</td><td>{{if .Gain}}{{.Gain}}{{else}}—{{end}}</td></tr>{{end}}</tbody></table></nav>
 <h2>Що виправити</h2>
-{{range .Groups}}<section class="issue {{.Priority}}" id="{{.Anchor}}"><span class="label">{{.PriorityLabel}} пріоритет · {{.Count}} URL</span><h3>{{.Title}}</h3>{{if .Summary}}<p class="fix"><strong>{{.Summary}}</strong></p>{{end}}<p class="fix">{{.Fix}}</p>
+{{range .Groups}}<section class="issue {{.Priority}}" id="{{.Anchor}}"><span class="label">{{.PriorityLabel}} пріоритет · адрес: {{.Count}}{{with .Gain}} · {{.}} до оцінки{{end}}</span><h3>{{.Title}}</h3>{{if .Summary}}<p class="fix"><strong>{{.Summary}}</strong></p>{{end}}<p class="fix">{{.Fix}}</p>
 <table><colgroup><col><col class="http"><col></colgroup><thead><tr><th>URL</th><th>HTTP</th><th>Деталі</th></tr></thead><tbody>
 {{range .Rows}}<tr><td>{{.URL}}</td><td>{{if .HTTP}}{{.HTTP}}{{else}}—{{end}}</td><td class="detail">{{if .Evidence}}{{.Evidence}}{{else}}—{{end}}</td></tr>{{end}}</tbody></table>
 {{if .Hidden}}<p class="muted">Показано перші {{len .Rows}} URL. Ще {{.Hidden}} — у CSV-списку проблем.</p>{{end}}</section>{{end}}
@@ -554,6 +596,7 @@ table.checks{background:#fff;border:1px solid var(--line)}col.state{width:170px}
 <p class="muted">{{range $i, $s := .States}}{{if $i}}; {{end}}{{$s.Label}}: {{$s.Count}}{{end}}. Два останні стани означають, що відсутність знахідок ще не доводить відсутність проблеми на всьому сайті.</p>
 <table class="checks"><colgroup><col><col class="state"><col></colgroup><thead><tr><th>Перевірка</th><th>Стан</th><th>Пояснення</th></tr></thead><tbody>
 {{range .Checks}}<tr class="{{.State}}"><td>{{.Title}}</td><td><span class="label">{{.StateLabel}}</span></td><td>{{.Detail}}</td></tr>{{end}}</tbody></table>
-<p class="muted">Пріоритети — робочий порядок, а не оцінка Google. Перед змінами перевірте намір для noindex, canonical і robots.txt: частина таких налаштувань може бути свідомою. Створено {{.Generated}}.</p>
+<p class="muted">Пріоритети — робочий порядок, а не оцінка Google. Перед змінами перевірте намір для noindex, canonical і robots.txt: частина таких налаштувань може бути свідомою.</p>
+<p class="muted"><small>Оцінку рахує програма SEO Auditor, це не оцінка Google. Аудит {{.Started}}, {{.Status}}, адрес: {{.Run.Total}}. Звіт створено {{.Generated}}. Номер аудиту в програмі: {{.Run.ID}}.</small></p>
 </main></body></html>
 `))

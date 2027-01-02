@@ -109,10 +109,21 @@ var issueAdvices = map[string]issueAdvice{
 	"http_4xx": {Act: "Повернути або прибрати сторінки з кодом 4xx", Who: workerDeveloper, Want: "HTTP 200, редирект 301 або свідомий код 410",
 		Why: "Адреса відповідає помилкою, тож у пошуку її не буде."},
 	"noindex": {Act: "Відкрити сторінки для Google", Who: workerDeveloper, Want: "без noindex", Review: "Перевірити, чи свідомо сторінки закрито від Google",
-		Counted: func(rows int, _ string) string {
+		Counted: func(rows int, first string) string {
+			if rows == 1 {
+				return "Відкрити для Google сторінку " + addressPath(first)
+			}
 			return "Відкрити для Google " + ukrainianCount(rows, "сторінку", "сторінки", "сторінок")
 		},
 		Why: "Заборона noindex повністю прибирає сторінку з пошуку."},
+	"canonical_wrong": {Act: "Повернути canonical на саму сторінку", Who: workerDeveloper, Want: "canonical на саму сторінку", Template: true,
+		Counted: func(rows int, first string) string {
+			if rows == 1 {
+				return "Виправити canonical на сторінці " + addressPath(first)
+			}
+			return "Виправити canonical на " + ukrainianCount(rows, "сторінці", "сторінках", "сторінках")
+		},
+		Why: "Сторінка просить Google показувати замість себе зовсім іншу, тому сама з пошуку випадає."},
 	"broken_resources": {Act: "Повернути файли сайту", Who: workerDeveloper, Want: "файл → 200", Template: true,
 		Counted: func(rows int, first string) string {
 			if rows == 1 {

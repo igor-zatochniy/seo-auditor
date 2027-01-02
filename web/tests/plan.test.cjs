@@ -34,6 +34,30 @@ test("the plan starts with what matters and folds the rest", () => {
   assert.deepEqual(plan.headline({now: 98, after: 99.8, picked: calm.groups.best, groups: calm.groups}), {title: "Сайт у порядку", about: "2 правки піднімуть оцінку з 98 до 99."});
 });
 
+test("a closed category comes before mass trifles, and a lonely page does not", () => {
+  const board = list => names(plan.board({issues: list}).groups);
+  const noindex = issue("noindex", 1.3, {priority: "high", hidden: true, kinds: {category: 1}}), headers = issue("security_headers", 1.6, {priority: "low"}), alt = issue("alt", 0.6, {priority: "low", count: 90, pages: 90});
+  const titles = issue("title_missing", 3, {priority: "high", count: 40, pages: 40}), products = issue("canonical_wrong", 0.4, {priority: "high", hidden: true, count: 4, pages: 4});
+  assert.deepEqual(board([headers, alt, titles, noindex, products]), {hot: ["noindex", "title_missing", "canonical_wrong"], best: ["security_headers", "alt"]});
+  // Один закритий товар — точкова помилка; категорія без title важлива, але пошук її бачить.
+  assert.deepEqual(board([{...noindex, kinds: undefined, points: 0.1}, titles, {...titles, id: "h1", key: "h1", count: 1, pages: 1, points: 0.2, kinds: {category: 1}}]), {hot: ["title_missing", "h1"], spot: ["noindex"]});
+  assert.deepEqual([noindex, {...products, kinds: {home: 1, category: 2}}, {...products, kinds: {service: 2}}, products, {...titles, once: "template", kinds: {category: 3}}].map(plan.where), ["1 сторінка, категорія", "4 сторінки, з них головна і 2 категорії", "4 сторінки, з них 2 послуги", "4 сторінки", "40 сторінок, шаблон"]);
+  const merged = plan.merge([noindex, {...noindex, id: "noindex-medium", priority: "medium", hidden: false, kinds: {category: 2, home: 1}}])[0];
+  assert.deepEqual([merged.kinds, merged.hidden], [{category: 3, home: 1}, true]);
+});
+
+// Ті самі приклади перевіряє Go: PDF і HTML мають показувати план у тому порядку, що й екран.
+test("the screen and the files share one order of fixes", () => {
+  for (const sample of require("./plan-order.json")) {
+    const ignored = plans(Object.fromEntries((sample.ignored || []).map(id => [id, "ignored"])));
+    const {groups} = plan.board({issues: sample.issues, plan: ignored}), fixes = plan.order(groups);
+    assert.deepEqual(fixes.map(item => item.id), sample.order, sample.name);
+    assert.equal(plan.starters(groups).length, sample.starters, sample.name);
+    assert.deepEqual(groups.review.map(item => item.id), sample.reviews || [], sample.name);
+    for (const [id, text] of Object.entries(sample.where || {})) assert.equal(plan.where(fixes.find(item => item.id === id)).replaceAll("\u00a0", " "), text, sample.name);
+  }
+});
+
 test("one check with two levels is one fix, and an intent question stays apart", () => {
   const issues = [issue("chain-high", 1, {key: "chain", priority: "high", count: 5, pages: 0, rows: [{url: "/b"}], act: "Скоротити"}), issue("chain", 2, {priority: "critical", count: 2, pages: 0, rows: [{url: "/a"}], act: "Скоротити"}),
     issue("noindex", 4, {priority: "high", targets: [1, 2], pages: 2}), issue("noindex-low", 0, {key: "noindex", priority: "low", review: true})];

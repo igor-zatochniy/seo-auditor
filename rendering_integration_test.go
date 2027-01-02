@@ -71,7 +71,7 @@ document.title='Rendered title';document.querySelector('meta[name=description]')
 		t.Fatal(err)
 	}
 	page.Rows[0]["rendering"] = rendering
-	if err := renderFullReport(&report, run, webAnalytics{}, func(visit func(reportRecord) error) error { return visit(page.Rows[0]) }); err != nil {
+	if err := renderFullReport(&report, run, emptyReportPlan(), webAnalytics{}, func(visit func(reportRecord) error) error { return visit(page.Rows[0]) }); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(report.String(), "Rendered title") || !strings.Contains(report.String(), "Response title") {

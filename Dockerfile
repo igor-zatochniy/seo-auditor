@@ -38,6 +38,7 @@ COPY --from=builder /out/seo-auditor ./seo-auditor
 COPY LICENSE /usr/share/licenses/seo-auditor/LICENSE
 COPY third_party/chromedp/LICENSE /usr/share/licenses/seo-auditor/chromedp-LICENSE
 COPY internal/seo/fonts/LICENSE /usr/share/licenses/seo-auditor/LiberationSans-LICENSE
+COPY internal/clientreport/fonts/LICENSE.txt /usr/share/licenses/seo-auditor/IBMPlex-LICENSE
 COPY internal/render/vendor/web-vitals.LICENSE /usr/share/licenses/seo-auditor/web-vitals-LICENSE
 
 USER 10001:10001

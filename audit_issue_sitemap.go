@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -79,15 +81,20 @@ func sitemapIssueRows(ctx context.Context, q reportQuerier, id string, visit fun
 		}
 	}
 	return visitIssueRows(ctx, q, id, auditIssue{Key: "sitemap_errors", Priority: issueCritical, where: sitemapErrorWhere, evidence: sitemapErrorEvidence,
-		order: "COALESCE(r.status_code,0)>=400 DESC,r.scan_status='redirect' DESC,"}, visit)
+		order: "COALESCE(r.status_code,0)>=400 DESC,r.scan_status='redirect' DESC,", skip: wrongCanonicalPages}, visit)
 }
 
 // sitemapIssueSummary рахує частку від справді перевірених адрес, а не від усього файлу.
 func sitemapIssueSummary(ctx context.Context, q reportQuerier, id string) (string, error) {
-	var checked, wrong, known int
-	if err := q.QueryRow(ctx, `SELECT COUNT(*) FILTER(WHERE r.status_code IS NOT NULL OR `+googlebotBlockedSQL+`),COUNT(*) FILTER(WHERE `+sitemapErrorWhere+`),
+	canonicals, err := wrongCanonicalPages(ctx, q, id)
+	if err != nil {
+		return "", err
+	}
+	var checked, wrong, known, elsewhere int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FILTER(WHERE r.status_code IS NOT NULL OR `+googlebotBlockedSQL+`),COUNT(*) FILTER(WHERE (`+sitemapErrorWhere+`) AND NOT r.target_id=ANY($2)),
+		COUNT(*) FILTER(WHERE r.target_id=ANY($2)),
 		GREATEST(COUNT(*),(SELECT COUNT(*) FROM audit_crawl_inventory i WHERE i.run_id=$1 AND (i.sources&2)>0))
-		FROM audit_site_nodes n LEFT JOIN audit_results r ON r.run_id=n.run_id AND r.target_id=n.target_id WHERE n.run_id=$1 AND n.in_sitemap`, id).Scan(&checked, &wrong, &known); err != nil {
+		FROM audit_site_nodes n LEFT JOIN audit_results r ON r.run_id=n.run_id AND r.target_id=n.target_id WHERE n.run_id=$1 AND n.in_sitemap`, id, slices.AppendSeq([]int64{}, maps.Keys(canonicals))).Scan(&checked, &wrong, &elsewhere, &known); err != nil {
 		return "", err
 	}
 	checks, err := loadSiteChecks(ctx, q, id)
@@ -97,6 +104,9 @@ func sitemapIssueSummary(ctx context.Context, q reportQuerier, id string) (strin
 	var parts []string
 	if checked > 0 {
 		parts = append(parts, fmt.Sprintf("Помилкових адрес: %d із %d перевірених у sitemap (%s).", wrong, checked, percentLabel(wrong, checked)))
+	}
+	if elsewhere > 0 {
+		parts = append(parts, fmt.Sprintf("Ще %s: сторінки потрібні, виправити треба canonical.", ukrainianCount(elsewhere, "адреса має canonical на іншу сторінку помилково", "адреси мають canonical на іншу сторінку помилково", "адрес мають canonical на іншу сторінку помилково")))
 	}
 	if known > checked {
 		parts = append(parts, fmt.Sprintf("Ще не перевірено адрес sitemap: %d.", known-checked))

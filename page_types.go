@@ -59,7 +59,8 @@ func validPageType(t string) bool {
 	return false
 }
 
-func classifyPage(in typePageInput, rules []pageTypeRule) typedPage {
+// detectPageType визначає лише тип сторінки: за рішенням людини, JSON-LD або частиною адреси.
+func detectPageType(in typePageInput, rules []pageTypeRule) typedPage {
 	p := typedPage{ID: in.ID, URL: in.URL, Type: "unknown", Source: "automatic", Confidence: "unknown", Evidence: []string{}, Checks: []typeCheck{}, Revision: in.Revision, HTTP: in.HTTP, Status: in.Status}
 	parsed, _ := url.Parse(in.URL)
 	parsedOK := in.Status == scanStatusCompleted && in.HTTP != nil && *in.HTTP == 200
@@ -124,7 +125,12 @@ func classifyPage(in typePageInput, rules []pageTypeRule) typedPage {
 			}
 		}
 	}
-	if !parsedOK {
+	return p
+}
+
+func classifyPage(in typePageInput, rules []pageTypeRule) typedPage {
+	p := detectPageType(in, rules)
+	if in.Status != scanStatusCompleted || in.HTTP == nil || *in.HTTP != 200 {
 		p.Checks = append(p.Checks, typeCheck{"html", "unknown", "HTML HTTP 200 не збережено; відсутність метаданих не доведено", "Повторити перевірку після отримання повного HTML"})
 		return p
 	}

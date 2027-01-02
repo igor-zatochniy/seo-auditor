@@ -1,6 +1,11 @@
 package main
 
-import "time"
+import (
+	"math"
+	"strconv"
+	"strings"
+	"time"
+)
 
 type webRun struct {
 	RenderJavaScript bool       `json:"render_javascript"`
@@ -43,20 +48,20 @@ type reportField struct {
 
 // This allowlist is shared by the API, HTML and CSV; private storage fields are absent.
 var reportFields = []reportField{
-	{"target_id", "Target ID", "Огляд"}, {"safe_url", "URL", "Огляд"},
+	{"target_id", "Номер сторінки", "Огляд"}, {"safe_url", "URL", "Огляд"},
 	{"status_code", "HTTP", "Огляд"}, {"scan_status", "Статус", "Огляд"},
 	{"http_response_status", "HTTP поточної перевірки", "Огляд"}, {"reused_from_run_id", "Знімок повторно використано з аудиту", "Огляд"},
 	{"html_parsed", "HTML-метрики перевірено", "Огляд"},
 	{"soft_404_status", "Можливий soft 404 (евристика)", "Технічні сигнали"},
 	{"is_redirect", "Редирект", "Огляд"}, {"redirect_url", "Адреса редиректу", "Огляд"},
 	{"title", "Title", "Метадані"}, {"title_char_count", "Title: символів", "Метадані"},
-	{"title_width_px", "Title: ширина, px", "Метадані"}, {"title_status", "Title: SERP width", "Метадані"},
+	{"title_width_px", "Title: ширина, px", "Метадані"}, {"title_status", "Title: чи поміститься", "Метадані"},
 	{"description", "Description", "Метадані"}, {"description_char_count", "Description: символів", "Метадані"},
 	{"description_width_px", "Description: ширина, px", "Метадані"},
-	{"description_status", "Description: Desktop", "Метадані"}, {"description_mobile_status", "Description: Mobile", "Метадані"},
-	{"serp_width_model", "Модель оцінки ширини", "Метадані"}, {"serp_width_approximate", "Fallback / складне письмо", "Метадані"},
+	{"description_status", "Description: на комп'ютері", "Метадані"}, {"description_mobile_status", "Description: на телефоні", "Метадані"},
+	{"serp_width_model", "Модель оцінки ширини", "Метадані"}, {"serp_width_approximate", "Ширина приблизна: складне письмо", "Метадані"},
 	{"h1", "H1", "Заголовки"}, {"h1_count", "Кількість H1", "Заголовки"}, {"h2_to_h6_status", "H2–H6", "Заголовки"},
-	{"canonical_url", "Canonical", "Canonical"}, {"is_self_canonical", "Self-canonical", "Canonical"},
+	{"canonical_url", "Canonical", "Canonical"}, {"is_self_canonical", "Canonical на саму сторінку", "Canonical"},
 	{"meta_robots", "Meta robots", "Robots"}, {"x_robots_tag", "X-Robots-Tag", "Robots"},
 	{"robots_allowed", "Доступ robots.txt", "Robots"}, {"robots_outcome", "Результат robots.txt", "Robots"},
 	{"og_title", "OG title", "Соціальні метадані"}, {"og_description", "OG description", "Соціальні метадані"},
@@ -69,9 +74,9 @@ var reportFields = []reportField{
 	{"own_words", "Власні слова, без меню й підвалу", "Контент"}, {"content_type", "Тип вмісту", "Технічні сигнали"},
 	{"microdata", "Microdata", "Структуровані дані"}, {"rdfa", "RDFa", "Структуровані дані"},
 	{"security_headers", "Заголовки безпеки", "Технічні сигнали"},
-	{"html_raw_bytes", "HTML після розпакування, bytes", "Розмір HTML"},
+	{"html_raw_bytes", "HTML після розпакування, байтів", "Розмір HTML"},
 	{"html_size_complete", "HTML прочитано повністю", "Розмір HTML"},
-	{"googlebot_2mb_status", "Googlebot: 2 MiB", "Розмір HTML"},
+	{"googlebot_2mb_status", "Чи прочитає Googlebot усе (2 МіБ)", "Розмір HTML"},
 	{"rendering_status", "JavaScript: статус", "JavaScript"},
 	{"rendering", "HTML відповіді / DOM після JavaScript", "JavaScript"},
 	{"geo_signals", "Доступ ботів і фрагменти контенту", "GEO-діагностика"},
@@ -88,7 +93,7 @@ var reportFields = []reportField{
 	{"site_graph_ready", "Метрики зібраного графа обчислено", "Граф сайту"},
 	{"response_ms", "Відповідь сервера, мс", "Час"}, {"calm_response_ms", "Відповідь без навантаження, мс", "Час"},
 	{"duration_ms", "Тривалість перевірки з чергою, мс", "Час"}, {"created_at", "Збережено", "Час"},
-	{"attempts", "Спроби", "Час"}, {"started_at", "Початок target", "Час"}, {"finished_at", "Завершення target", "Час"},
+	{"attempts", "Спроби", "Час"}, {"started_at", "Початок перевірки", "Час"}, {"finished_at", "Кінець перевірки", "Час"},
 	{"error_code", "Код помилки", "Помилки"}, {"error_message", "Помилка", "Помилки"},
 }
 
@@ -107,6 +112,15 @@ type analyticsBucket struct {
 	Label string  `json:"label"`
 	Value float64 `json:"value"`
 }
+
+// Shown — число для файла: цілі без дробу, решта з комою.
+func (b analyticsBucket) Shown() string {
+	if b.Value == math.Trunc(b.Value) {
+		return groupedNumber(int64(b.Value))
+	}
+	return strings.Replace(strconv.FormatFloat(b.Value, 'f', 1, 64), ".", ",", 1)
+}
+
 type analyticsGroup struct {
 	Label   string            `json:"label"`
 	Buckets []analyticsBucket `json:"buckets"`

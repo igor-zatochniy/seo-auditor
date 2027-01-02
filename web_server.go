@@ -102,6 +102,7 @@ func (s *webServer) handler() http.Handler {
 	s.registerSearchInsights(mux)
 	s.registerPageTypes(mux)
 	s.registerPlan(mux)
+	s.registerClientReport(mux)
 	s.registerValues(mux)
 	mux.HandleFunc("GET /api/audits/{id}/cdn-diagnostics", s.cdnDiagnostics)
 	assets, _ := fs.Sub(webAssets, "web/static")
