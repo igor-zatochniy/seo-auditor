@@ -48,7 +48,7 @@ Compose за замовчуванням запускає `serve`; старий `
 | Конфігурація | `internal/config/web.go`, `.env.example`, `docker-compose.yml` |
 | Windows | `start-auditor.cmd`, `start-auditor.ps1`, `stop-auditor.cmd`, `run-audit.ps1` |
 | Тести | `web_test.go`, `web_integration_test.go`, `internal/config/web_test.go`, `start-auditor_test.ps1`, `report_integration_test.go` |
-| CI / документація | `.github/workflows/ci.yml`, `README.md`, цей документ |
+| CI / документація | `.github/workflows/ci.yml`, `docs/guide.md`, цей документ |
 
 ## HTTP API
 
